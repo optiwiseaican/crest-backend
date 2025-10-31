@@ -1,0 +1,318 @@
+from fastapi import APIRouter, Depends, HTTPException, status, Query
+from pydantic import BaseModel
+from datetime import datetime
+import aiosqlite
+import csv
+import io
+
+from ...infrastructure.database import get_db
+from ...services.audit_service import AuditService
+
+
+class CreateLogRequest(BaseModel):
+    ph: float
+    temperature: float
+    field1: str = ""
+    field2: str = ""
+    field3: str = ""
+    custom_field_1: str = ""
+    custom_field_2: str = ""
+
+
+def get_router(get_current_user_dependency) -> APIRouter:
+    router = APIRouter(prefix="/api/logs", tags=["logs"])
+
+    @router.post("")
+    async def create_log(
+            request: CreateLogRequest,
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        try:
+            date_time = datetime.now().isoformat()
+
+            cursor = await db.execute("""
+                                      INSERT INTO temporary_logs (user_id, date_time, ph, temperature,
+                                                                  field1, field2, field3,
+                                                                  custom_field_1, custom_field_2)
+                                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                      """, (
+                                          current_user["id"], date_time, request.ph, request.temperature,
+                                          request.field1, request.field2, request.field3,
+                                          request.custom_field_1, request.custom_field_2
+                                      ))
+            temp_id = cursor.lastrowid
+
+            cursor = await db.execute("""
+                                      INSERT INTO all_logs (user_id, date_time, ph, temperature,
+                                                            field1, field2, field3,
+                                                            custom_field_1, custom_field_2)
+                                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                      """, (
+                                          current_user["id"], date_time, request.ph, request.temperature,
+                                          request.field1, request.field2, request.field3,
+                                          request.custom_field_1, request.custom_field_2
+                                      ))
+
+            await db.commit()
+
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="log_create",
+                entity_type="log",
+                entity_id=str(temp_id),
+                new_value=f"pH: {request.ph}, Temp: {request.temperature}",
+                status="success"
+            )
+
+            return {
+                "message": "Log created successfully",
+                "log": {
+                    "id": temp_id,
+                    "date_time": date_time,
+                    "ph": request.ph,
+                    "temperature": request.temperature,
+                    "field1": request.field1,
+                    "field2": request.field2,
+                    "field3": request.field3,
+                    "custom_field_1": request.custom_field_1,
+                    "custom_field_2": request.custom_field_2,
+                }
+            }
+
+        except Exception as e:
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="log_create",
+                entity_type="log",
+                status="failed",
+                error_message=str(e)
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to create log: {str(e)}"
+            )
+
+    @router.get("/temporary")
+    async def get_temporary_logs(
+            limit: int = Query(100, ge=1, le=1000),
+            offset: int = Query(0, ge=0),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        user_filter = ""
+        params = []
+
+        if current_user["role"] == "operator":
+            user_filter = "WHERE user_id = ?"
+            params.append(current_user["id"])
+
+        query = f"""
+            SELECT id, user_id, date_time, ph, temperature,
+                   field1, field2, field3,
+                   custom_field_1, custom_field_2
+            FROM temporary_logs
+            {user_filter}
+            ORDER BY date_time DESC
+            LIMIT ? OFFSET ?
+        """
+        params.extend([limit, offset])
+
+        cursor = await db.execute(query, tuple(params))
+        rows = await cursor.fetchall()
+
+        logs = []
+        for row in rows:
+            logs.append({
+                "id": row[0],
+                "user_id": row[1],
+                "date_time": row[2],
+                "ph": row[3],
+                "temperature": row[4],
+                "field1": row[5],
+                "field2": row[6],
+                "field3": row[7],
+                "custom_field_1": row[8],
+                "custom_field_2": row[9],
+            })
+
+        return {"logs": logs}
+
+    @router.get("/all")
+    async def get_all_logs(
+            limit: int = Query(100, ge=1, le=1000),
+            offset: int = Query(0, ge=0),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        user_filter = ""
+        params = []
+
+        if current_user["role"] == "operator":
+            user_filter = "WHERE user_id = ?"
+            params.append(current_user["id"])
+
+        query = f"""
+            SELECT id, user_id, date_time, ph, temperature,
+                   field1, field2, field3,
+                   custom_field_1, custom_field_2
+            FROM all_logs
+            {user_filter}
+            ORDER BY date_time DESC
+            LIMIT ? OFFSET ?
+        """
+        params.extend([limit, offset])
+
+        cursor = await db.execute(query, tuple(params))
+        rows = await cursor.fetchall()
+
+        logs = []
+        for row in rows:
+            logs.append({
+                "id": row[0],
+                "user_id": row[1],
+                "date_time": row[2],
+                "ph": row[3],
+                "temperature": row[4],
+                "field1": row[5],
+                "field2": row[6],
+                "field3": row[7],
+                "custom_field_1": row[8],
+                "custom_field_2": row[9],
+            })
+
+        return {"logs": logs}
+
+    @router.delete("/temporary")
+    async def clear_temporary_logs(
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        try:
+            user_filter = ""
+            params = []
+
+            if current_user["role"] == "operator":
+                user_filter = "WHERE user_id = ?"
+                params.append(current_user["id"])
+
+            count_query = f"SELECT COUNT(*) FROM temporary_logs {user_filter}"
+            cursor = await db.execute(count_query, tuple(params))
+            count_row = await cursor.fetchone()
+            count = count_row[0] if count_row else 0
+
+            delete_query = f"DELETE FROM temporary_logs {user_filter}"
+            await db.execute(delete_query, tuple(params))
+            await db.commit()
+
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="logs_clear",
+                entity_type="log",
+                old_value=f"Cleared {count} temporary logs",
+                status="success"
+            )
+
+            return {"message": f"Cleared {count} temporary logs", "count": count}
+
+        except Exception as e:
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="logs_clear",
+                entity_type="log",
+                status="failed",
+                error_message=str(e)
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to clear logs: {str(e)}"
+            )
+
+    @router.get("/export")
+    async def export_logs(
+            temporary: bool = Query(False),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        try:
+            table = "temporary_logs" if temporary else "all_logs"
+            user_filter = ""
+            params = []
+
+            if current_user["role"] == "operator":
+                user_filter = "WHERE user_id = ?"
+                params.append(current_user["id"])
+
+            query = f"""
+                SELECT date_time, ph, temperature,
+                       field1, field2, field3,
+                       custom_field_1, custom_field_2
+                FROM {table}
+                {user_filter}
+                ORDER BY date_time DESC
+            """
+
+            cursor = await db.execute(query, tuple(params))
+            rows = await cursor.fetchall()
+
+            output = io.StringIO()
+            writer = csv.writer(output)
+            writer.writerow(
+                ['Date Time', 'pH', 'Temperature', 'Field 1', 'Field 2', 'Field 3', 'Custom Field 1', 'Custom Field 2'])
+            for row in rows:
+                writer.writerow(row)
+
+            csv_content = output.getvalue()
+            output.close()
+
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="logs_export",
+                entity_type="log",
+                new_value=f"Exported {len(rows)} logs ({'temporary' if temporary else 'all'})",
+                status="success"
+            )
+
+            return {"csv": csv_content, "count": len(rows)}
+
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to export logs: {str(e)}"
+            )
+
+    @router.get("/stats")
+    async def get_log_stats(
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        user_filter = ""
+        params = []
+
+        if current_user["role"] == "operator":
+            user_filter = "WHERE user_id = ?"
+            params.append(current_user["id"])
+
+        temp_query = f"SELECT COUNT(*) FROM temporary_logs {user_filter}"
+        cursor = await db.execute(temp_query, tuple(params))
+        temp_row = await cursor.fetchone()
+        temp_count = temp_row[0] if temp_row else 0
+
+        all_query = f"SELECT COUNT(*) FROM all_logs {user_filter}"
+        cursor = await db.execute(all_query, tuple(params))
+        all_row = await cursor.fetchone()
+        all_count = all_row[0] if all_row else 0
+
+        avg_query = f"SELECT AVG(ph) FROM all_logs {user_filter}"
+        cursor = await db.execute(avg_query, tuple(params))
+        avg_row = await cursor.fetchone()
+        avg_ph = round(avg_row[0], 2) if avg_row and avg_row[0] else 0.0
+
+        return {"temporary_logs": temp_count, "total_logs": all_count, "average_ph": avg_ph}
+
+    return router
