@@ -1,0 +1,300 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                         pH SENSOR CALIBRATION                                ║
+╠══════════════════════════════════════════════════════════════════════════════╣
+║                                                                              ║
+║  Required Buffer Solutions:                                                 ║
+║    1. pH 1.68 (Strongly Acidic)                                             ║
+║    2. pH 4.01 (Acidic)                                                      ║
+║    3. pH 7.01 (Neutral)                                                     ║
+║    4. pH 10.01 (Alkaline)                                                   ║
+║                                                                              ║
+║  Instructions:                                                              ║
+║    • Rinse sensor with distilled water between solutions                    ║
+║    • Wait 30-60 seconds in each solution for stable reading                 ║
+║    • Keep sensor submerged during measurement                               ║
+║    • Use fresh buffer solutions for best accuracy                           ║
+║                                                                              ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Traceback (most recent call last):
+  File "/home/aican/crest-app/crest-backend/calibrate_ph.py", line 41, in <module>
+    ph_chan = AnalogIn(ads, ADS.P2)
+                            ^^^^^^
+AttributeError: module 'adafruit_ads1x15.ads1115' has no attribute 'P2'
+(sensor_env) aican@raspberrypi:~/crest-app/crest-backend $ python calibrate_ph.py
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                         pH SENSOR CALIBRATION                                ║
+╠══════════════════════════════════════════════════════════════════════════════╣
+║                                                                              ║
+║  Required Buffer Solutions:                                                 ║
+║    1. pH 1.68 (Strongly Acidic)                                             ║
+║    2. pH 4.01 (Acidic)                                                      ║
+║    3. pH 7.01 (Neutral)                                                     ║
+║    4. pH 10.01 (Alkaline)                                                   ║
+║                                                                              ║
+║  Instructions:                                                              ║
+║    • Rinse sensor with distilled water between solutions                    ║
+║    • Wait 30-60 seconds in each solution for stable reading                 ║
+║    • Keep sensor submerged during measurement                               ║
+║    • Use fresh buffer solutions for best accuracy                           ║
+║                                                                              ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Starting calibration process...
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║  STEP 1/4: pH 1.68 Buffer Solution                                           ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+📍 Instructions:
+   1. Rinse sensor with distilled water
+   2. Gently dry with tissue
+   3. Place sensor in pH 1.68 buffer solution
+   4. Wait 30-60 seconds for stabilization
+   5. Keep sensor fully submerged
+
+⏸  Press ENTER when sensor is ready in pH 1.68 buffer...
+
+   Taking 30 samples (this will take ~15 seconds)...
+   Progress: ██████ ✓
+
+   ✅ Measurement complete!
+   📊 Results:
+      Average Voltage:  1.3722 V
+      Min Voltage:      1.2094 V
+      Max Voltage:      1.5337 V
+      Range:            0.3244 V
+      Std Deviation:    0.11465 V
+      Stability:        ⚠ POOR (σ > 0.05V) - May need to wait longer
+
+──────────────────────────────────────────────────────────────────────────────
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║  STEP 2/4: pH 4.01 Buffer Solution                                           ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+📍 Instructions:
+   1. Rinse sensor with distilled water
+   2. Gently dry with tissue
+   3. Place sensor in pH 4.01 buffer solution
+   4. Wait 30-60 seconds for stabilization
+   5. Keep sensor fully submerged
+
+⏸  Press ENTER when sensor is ready in pH 4.01 buffer...
+
+   Taking 30 samples (this will take ~15 seconds)...
+   Progress: ██████ ✓
+
+   ✅ Measurement complete!
+   📊 Results:
+      Average Voltage:  1.5282 V
+      Min Voltage:      1.3425 V
+      Max Voltage:      1.7085 V
+      Range:            0.3660 V
+      Std Deviation:    0.12620 V
+      Stability:        ⚠ POOR (σ > 0.05V) - May need to wait longer
+
+──────────────────────────────────────────────────────────────────────────────
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║  STEP 3/4: pH 7.01 Buffer Solution                                           ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+📍 Instructions:
+   1. Rinse sensor with distilled water
+   2. Gently dry with tissue
+   3. Place sensor in pH 7.01 buffer solution
+   4. Wait 30-60 seconds for stabilization
+   5. Keep sensor fully submerged
+
+⏸  Press ENTER when sensor is ready in pH 7.01 buffer...
+
+   Taking 30 samples (this will take ~15 seconds)...
+   Progress: ██████ ✓
+
+   ✅ Measurement complete!
+   📊 Results:
+      Average Voltage:  1.8424 V
+      Min Voltage:      1.6635 V
+      Max Voltage:      2.0060 V
+      Range:            0.3425 V
+      Std Deviation:    0.12223 V
+      Stability:        ⚠ POOR (σ > 0.05V) - May need to wait longer
+
+──────────────────────────────────────────────────────────────────────────────
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║  STEP 4/4: pH 10.01 Buffer Solution                                           ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+📍 Instructions:
+   1. Rinse sensor with distilled water
+   2. Gently dry with tissue
+   3. Place sensor in pH 10.01 buffer solution
+   4. Wait 30-60 seconds for stabilization
+   5. Keep sensor fully submerged
+
+⏸  Press ENTER when sensor is ready in pH 10.01 buffer...
+
+   Taking 30 samples (this will take ~15 seconds)...
+   Progress: ██████ ✓
+
+   ✅ Measurement complete!
+   📊 Results:
+      Average Voltage:  2.1240 V
+      Min Voltage:      1.9531 V
+      Max Voltage:      2.2984 V
+      Range:            0.3453 V
+      Std Deviation:    0.11344 V
+      Stability:        ⚠ POOR (σ > 0.05V) - May need to wait longer
+
+──────────────────────────────────────────────────────────────────────────────
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                         CALIBRATION RESULTS                                  ║
+╠══════════════════════════════════════════════════════════════════════════════╣
+
+📊 Measured Data Points:
+
+   Point 1: pH  1.68 → 1.3722 V
+   Point 2: pH  4.01 → 1.5282 V
+   Point 3: pH  7.01 → 1.8424 V
+   Point 4: pH 10.01 → 2.1240 V
+
+──────────────────────────────────────────────────────────────────────────────
+METHOD 1: Linear Calibration (pH 4.01 and pH 7.01)
+──────────────────────────────────────────────────────────────────────────────
+
+   Calibration equation: pH = -10.5779 + (9.5459 × Voltage)
+
+   Slope:     9.5459 pH/V
+   Intercept: -10.5779
+
+   Accuracy Test (Linear):
+      pH  1.68: Calculated  2.52, Error: +0.841 ✗
+      pH  4.01: Calculated  4.01, Error: +0.000 ✓
+      pH  7.01: Calculated  7.01, Error: +0.000 ✓
+      pH 10.01: Calculated  9.70, Error: +0.312 ⚠
+
+   Maximum Error: ±0.841 pH units
+
+──────────────────────────────────────────────────────────────────────────────
+METHOD 2: Polynomial Calibration (2nd order, all 4 points)
+──────────────────────────────────────────────────────────────────────────────
+
+   Calibration equation: pH = -19.654773 + (18.800507 × V) + (-2.290491 × V²)
+
+   Coefficient a: -19.654773
+   Coefficient b: 18.800507
+   Coefficient c: -2.290491
+
+   Accuracy Test (Polynomial):
+      pH  1.68: Calculated  1.83, Error: +0.150 ✓
+      pH  4.01: Calculated  3.73, Error: +0.283 ⚠
+      pH  7.01: Calculated  7.21, Error: +0.199 ✓
+      pH 10.01: Calculated  9.94, Error: +0.066 ✓
+
+   Maximum Error: ±0.283 pH units
+
+──────────────────────────────────────────────────────────────────────────────
+METHOD 3: Lookup Table with Linear Interpolation
+──────────────────────────────────────────────────────────────────────────────
+
+   Calibration Table:
+   ────────────────────────────────────────
+   | pH Value | Voltage (V) |
+   ────────────────────────────────────────
+   |   1.68   |   1.3722   |
+   |   4.01   |   1.5282   |
+   |   7.01   |   1.8424   |
+   |  10.01   |   2.1240   |
+   ────────────────────────────────────────
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                         CODE CONFIGURATION                                ║
+╠══════════════════════════════════════════════════════════════════════════════╣
+
+📋 Copy these values into your main code:
+
+──────────────────────────────────────────────────────────────────────────────
+OPTION 1: Linear Calibration (Simplest)
+──────────────────────────────────────────────────────────────────────────────
+
+# pH Linear Calibration (based on pH 4.01 and 7.01)
+PH_SLOPE = 9.545907
+PH_INTERCEPT = -10.577855
+
+def calculate_ph_linear(voltage):
+    ph = -10.577855 + (9.545907 * voltage)
+    return max(0.0, min(14.0, ph))  # Clamp to 0-14 range
+
+──────────────────────────────────────────────────────────────────────────────
+OPTION 2: Polynomial Calibration (Better accuracy)
+──────────────────────────────────────────────────────────────────────────────
+
+# pH Polynomial Calibration (2nd order, all 4 points)
+PH_COEF_A = -19.65477254
+PH_COEF_B = 18.80050748
+PH_COEF_C = -2.29049125
+
+def calculate_ph_polynomial(voltage):
+    ph = -19.65477254 + (18.80050748 * voltage) + (-2.29049125 * voltage**2)
+    return max(0.0, min(14.0, ph))  # Clamp to 0-14 range
+
+──────────────────────────────────────────────────────────────────────────────
+OPTION 3: Lookup Table (Most accurate)
+──────────────────────────────────────────────────────────────────────────────
+
+# pH Lookup Table Calibration
+PH_CALIBRATION_TABLE = [
+    (1.68, 1.3722),  # pH 1.68
+    (4.01, 1.5282),  # pH 4.01
+    (7.01, 1.8424),  # pH 7.01
+    (10.01, 2.1240),  # pH 10.01
+]
+
+def calculate_ph_lookup(voltage):
+    # Find bracketing points
+    for i in range(len(PH_CALIBRATION_TABLE) - 1):
+        ph1, v1 = PH_CALIBRATION_TABLE[i]
+        ph2, v2 = PH_CALIBRATION_TABLE[i + 1]
+        
+        if v1 <= voltage <= v2 or v2 <= voltage <= v1:
+            # Linear interpolation between points
+            slope = (ph2 - ph1) / (v2 - v1)
+            ph = ph1 + slope * (voltage - v1)
+            return max(0.0, min(14.0, ph))
+    
+    # Extrapolate if outside range
+    if voltage < PH_CALIBRATION_TABLE[0][1]:
+        ph1, v1 = PH_CALIBRATION_TABLE[0]
+        ph2, v2 = PH_CALIBRATION_TABLE[1]
+    else:
+        ph1, v1 = PH_CALIBRATION_TABLE[-2]
+        ph2, v2 = PH_CALIBRATION_TABLE[-1]
+    
+    slope = (ph2 - ph1) / (v2 - v1)
+    ph = ph1 + slope * (voltage - v1)
+    return max(0.0, min(14.0, ph))
+
+
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                            RECOMMENDATIONS                                   ║
+╠══════════════════════════════════════════════════════════════════════════════╣
+
+✅ Calibration Method Selection:
+
+   → Use POLYNOMIAL calibration (Option 2)
+     Reason: Best mathematical fit (max error 0.283 pH)
+     Pros: Good accuracy across full range
+     Cons: Slightly more complex calculation
+
+💡 Tips:
+   • Recalibrate every 1-3 months for best accuracy
+   • Store sensor in pH 4 buffer or storage solution when not in use
+   • Always rinse with distilled water between measurements
+   • Replace sensor if readings drift significantly
+
+╚══════════════════════════════════════════════════════════════════════════════╝

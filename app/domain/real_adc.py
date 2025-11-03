@@ -44,8 +44,9 @@ class RealADCReader:
                 self.adc.gain = 1
 
                 # Create analog inputs on channels A2 (pH) and A3 (temperature)
-                self.ph_channel = AnalogIn(self.adc, ADS.P2)  # ✅ FIXED: Changed from A0 to A2
-                self.temp_channel = AnalogIn(self.adc, ADS.P3)  # ✅ NEW: Added A3 for temperature
+                # ✅ FIXED: Use correct attribute access
+                self.ph_channel = AnalogIn(self.adc, getattr(ADS, 'P2', 2))  # A2 for pH
+                self.temp_channel = AnalogIn(self.adc, getattr(ADS, 'P3', 3))  # A3 for temperature
 
                 self._initialized = True
                 logger.info("✅ ADS1115 initialized successfully - pH on A2, Temperature on A3")
@@ -110,7 +111,7 @@ class RealADCReader:
         voltage_mv = self.read_temperature_voltage_mv()
         if voltage_mv is None:
             return None
-
+        
         # LM35: 10mV = 1°C
         temperature_c = voltage_mv / 10.0
         return temperature_c
@@ -200,3 +201,7 @@ def get_real_adc() -> RealADCReader:
     if _real_adc_instance is None:
         _real_adc_instance = RealADCReader()
     return _real_adc_instance
+
+
+# Export REAL_ADC_AVAILABLE for backward compatibility
+REAL_ADC_AVAILABLE = ADS1115_AVAILABLE

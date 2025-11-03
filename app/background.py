@@ -26,6 +26,23 @@ def _check_real_sensor_available(use_dummy: bool) -> bool:
         return False
 
 
+def _read_temperature(use_dummy: bool) -> float:
+    """Read temperature from A3 sensor"""
+    if use_dummy:
+        return 25.0
+    
+    try:
+        from .domain.real_adc import get_real_adc
+        adc = get_real_adc()
+        if adc.is_available():
+            temp_c = adc.read_temperature_celsius()
+            if temp_c is not None:
+                return temp_c
+    except Exception as e:
+        logger.error(f"Error reading temperature: {e}")
+    return 25.0  # Fallback
+
+
 async def _tick(store: JsonStore, service: CalibrationService):
     while True:
         try:
@@ -50,6 +67,9 @@ async def _tick(store: JsonStore, service: CalibrationService):
             volt = counts_to_volt(ain0_avg)
             voltage_mv = volt * 1000
 
+            # Read temperature from sensor
+            temperature = _read_temperature(use_dummy)
+
             sensors_connected = {
                 "ph": sensor_connected,
                 "ec": False,
@@ -67,7 +87,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
                 await store.set_many({
                     "pH": "CAL",
                     "voltage_mv": round(voltage_mv, 2),
-                    "temp": "25.0",
+                    "temp": str(round(temperature, 1)),
                     "bat": "3.90",
                     "status": "CALIBRATING",
                     "calibration_step": calibration_step,
@@ -92,7 +112,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
                     await store.set_many({
                         "pH": "NOT_CAL",
                         "voltage_mv": round(voltage_mv, 2),
-                        "temp": "25.0",
+                        "temp": str(round(temperature, 1)),
                         "bat": "3.90",
                         "status": "NOT_CALIBRATED",
                         "data_source": data_source,
@@ -113,7 +133,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
                     await store.set_many({
                         "pH": f"{ph_value:.2f}",
                         "voltage_mv": round(voltage_mv, 2),
-                        "temp": "25.0",
+                        "temp": str(round(temperature, 1)),
                         "bat": "3.90",
                         "status": "RUN",
                         "data_source": data_source,

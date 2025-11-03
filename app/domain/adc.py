@@ -6,7 +6,7 @@ logger = logging.getLogger(__name__)
 
 # Import real ADC reader
 try:
-    from .real_adc import get_real_adc
+    from .real_adc import get_real_adc, REAL_ADC_AVAILABLE
 
     REAL_ADC_AVAILABLE = True
 except ImportError:
@@ -60,7 +60,8 @@ def read_adc_counts(state: Dict[str, Any], channel: int, n_samples: int = 100, u
                 adc = get_real_adc()
                 if adc.is_available():
                     voltage_samples = adc.read_voltage_samples(n_samples)
-                    samples = [int(v * 1000) for v in voltage_samples]  # Convert V to mV
+                    # ✅ FIXED: read_voltage_samples already returns mV, don't convert
+                    samples = [int(v) for v in voltage_samples]  # Already in mV
                 else:
                     logger.warning("Sensor not available, using dummy")
                     base = random.randint(-150, 150)
@@ -81,7 +82,8 @@ def read_adc_counts(state: Dict[str, Any], channel: int, n_samples: int = 100, u
                 adc = get_real_adc()
                 if adc.is_available():
                     voltage_samples = adc.read_voltage_samples(n_samples)
-                    samples = [int(v * 1000) for v in voltage_samples]  # Convert V to mV
+                    # ✅ FIXED: read_voltage_samples already returns mV, don't convert
+                    samples = [int(v) for v in voltage_samples]  # Already in mV
                 else:
                     logger.warning("Sensor not available, using dummy")
                     base = random.randint(-20, 20)
