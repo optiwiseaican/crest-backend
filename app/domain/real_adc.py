@@ -1,207 +1,163 @@
 """
-Real ADS1115 ADC Interface for pH Sensor and Temperature
-Reads actual voltage from ADS1115 connected via I2C
+Real ADS1115 ADC Interface for pH Sensor and Temperature.
 - A2: pH probe amplifier
 - A3: Temperature sensor
+
+This module is OS-aware:
+- On Raspberry Pi/Linux with I²C available, it uses the real ADS1115.
+- On other platforms (e.g., macOS), it loads without importing Pi-only libs
+  and simply reports hardware unavailable (no crashes).
 """
+
+from __future__ import annotations
 import logging
-from typing import List, Optional, Dict
+import os
+import sys
+from typing import Optional, Dict, List
 
 logger = logging.getLogger(__name__)
 
-# Try to import ADS1115 library
-try:
-    import board
-    import busio
-    import adafruit_ads1x15.ads1115 as ADS
-    from adafruit_ads1x15.analog_in import AnalogIn
+def _is_pi_like_linux() -> bool:
+    """Heuristic: Only use hardware stack on Linux + I2C device present + ARM/ARM64."""
+    if sys.platform != "linux":
+        return False
+    try:
+        # I2C device is the best quick check
+        if not os.path.exists("/dev/i2c-1"):
+            return False
+        arch = os.uname().machine  # e.g., armv7l, aarch64
+        return arch.startswith("arm") or arch in ("aarch64", "arm64")
+    except Exception:
+        return False
 
-    ADS1115_AVAILABLE = True
-except ImportError:
-    ADS1115_AVAILABLE = False
-    logger.warning("ADS1115 library not available. Install with: pip install adafruit-circuitpython-ads1x15")
+# Gate hardware imports strictly by OS/hardware availability
+REAL_ADC_AVAILABLE = False
+_board = _busio = _ADS = _AnalogIn = None
 
+if _is_pi_like_linux():
+    try:
+        import board as _board
+        import busio as _busio
+        import adafruit_ads1x15.ads1115 as _ADS
+        from adafruit_ads1x15.analog_in import AnalogIn as _AnalogIn
+        REAL_ADC_AVAILABLE = True
+    except Exception as e:
+        logger.warning("Hardware libs present but failed to load: %s", e)
+        REAL_ADC_AVAILABLE = False
+else:
+    # Intentionally do not import Pi-only libs on non-Pi platforms
+    REAL_ADC_AVAILABLE = False
+    logger.info("Running on non-Pi platform; real ADC disabled.")
 
 class RealADCReader:
-    """Interface to ADS1115 ADC for reading pH electrode voltage and temperature"""
-
+    """Interface to ADS1115 ADC for reading pH electrode voltage and temperature."""
     def __init__(self):
-        self.adc = None
-        self.ph_channel = None  # A2 for pH probe
-        self.temp_channel = None  # A3 for temperature
         self._initialized = False
+        self.adc = None
+        self.ph_channel = None   # A2 for pH probe
+        self.temp_channel = None # A3 for temperature
 
-        if ADS1115_AVAILABLE:
-            try:
-                # Initialize I2C bus
-                i2c = busio.I2C(board.SCL, board.SDA)
-
-                # Create ADS1115 object with default address 0x48
-                self.adc = ADS.ADS1115(i2c)
-
-                # Configure gain for ±4.096V range (suitable for pH electrodes)
-                # Gain = 1 gives ±4.096V range with 0.125 mV resolution
-                self.adc.gain = 1
-
-                # Create analog inputs on channels A2 (pH) and A3 (temperature)
-                # ✅ FIXED: Use correct attribute access
-                self.ph_channel = AnalogIn(self.adc, getattr(ADS, 'P2', 2))  # A2 for pH
-                self.temp_channel = AnalogIn(self.adc, getattr(ADS, 'P3', 3))  # A3 for temperature
-
-                self._initialized = True
-                logger.info("✅ ADS1115 initialized successfully - pH on A2, Temperature on A3")
-
-            except Exception as e:
-                logger.error(f"❌ Failed to initialize ADS1115: {e}")
-                self._initialized = False
-        else:
-            logger.warning("⚠️ ADS1115 hardware not available")
-
-    def is_available(self) -> bool:
-        """Check if ADC hardware is available and initialized"""
-        return self._initialized
-
-    def read_ph_voltage_mv(self) -> Optional[float]:
-        """
-        Read pH voltage from ADS1115 channel A2 in millivolts
-        Returns None if hardware not available
-        """
-        if not self._initialized or not self.ph_channel:
-            return None
+        if not REAL_ADC_AVAILABLE:
+            logger.warning("ADS1115 hardware not available on this platform.")
+            return
 
         try:
-            # Read voltage from pH channel (returns value in volts)
-            voltage_v = self.ph_channel.voltage
+            # Initialize I2C
+            i2c = _busio.I2C(_board.SCL, _board.SDA)
+            # ADS1115 default address 0x48
+            self.adc = _ADS.ADS1115(i2c)
+            # Gain = 1 => ±4.096 V
+            self.adc.gain = 1
 
-            # Convert to millivolts
-            voltage_mv = voltage_v * 1000.0
+            # Use official constants if present
+            ch_p2 = getattr(_ADS, "P2", 2)
+            ch_p3 = getattr(_ADS, "P3", 3)
 
-            return voltage_mv
+            self.ph_channel = _AnalogIn(self.adc, ch_p2)   # A2
+            self.temp_channel = _AnalogIn(self.adc, ch_p3) # A3
 
+            self._initialized = True
+            logger.info("✅ ADS1115 initialized (pH=A2, Temp=A3)")
         except Exception as e:
-            logger.error(f"Error reading pH from ADS1115: {e}")
+            logger.error("❌ Failed to initialize ADS1115: %s", e)
+            self._initialized = False
+
+    def is_available(self) -> bool:
+        return bool(self._initialized)
+
+    def read_ph_voltage_mv(self) -> Optional[float]:
+        if not (self._initialized and self.ph_channel):
+            return None
+        try:
+            return float(self.ph_channel.voltage) * 1000.0
+        except Exception as e:
+            logger.error("Error reading pH voltage: %s", e)
             return None
 
     def read_temperature_voltage_mv(self) -> Optional[float]:
-        """
-        Read temperature voltage from ADS1115 channel A3 in millivolts
-        Returns None if hardware not available
-        """
-        if not self._initialized or not self.temp_channel:
+        if not (self._initialized and self.temp_channel):
             return None
-
         try:
-            # Read voltage from temperature channel (returns value in volts)
-            voltage_v = self.temp_channel.voltage
-
-            # Convert to millivolts
-            voltage_mv = voltage_v * 1000.0
-
-            return voltage_mv
-
+            return float(self.temp_channel.voltage) * 1000.0
         except Exception as e:
-            logger.error(f"Error reading temperature from ADS1115: {e}")
+            logger.error("Error reading temperature voltage: %s", e)
             return None
 
     def read_temperature_celsius(self) -> Optional[float]:
-        """
-        Read temperature in Celsius from A3
-        Assumes LM35 sensor: 10mV per degree Celsius
-        """
-        voltage_mv = self.read_temperature_voltage_mv()
-        if voltage_mv is None:
-            return None
-        
-        # LM35: 10mV = 1°C
-        temperature_c = voltage_mv / 10.0
-        return temperature_c
+        # LM35: 10 mV / °C
+        mv = self.read_temperature_voltage_mv()
+        return None if mv is None else (mv / 10.0)
 
-    # Backward compatibility - uses pH channel (A2)
+    # Backward compatibility
     def read_voltage_mv(self) -> Optional[float]:
-        """Read voltage from pH channel A2 (backward compatible)"""
         return self.read_ph_voltage_mv()
 
     def read_voltage_samples(self, n_samples: int = 100) -> List[float]:
-        """
-        Read multiple voltage samples from pH channel for averaging
-        Returns list of voltages in millivolts
-        """
-        samples = []
-
+        out: List[float] = []
         for _ in range(n_samples):
-            voltage = self.read_ph_voltage_mv()
-            if voltage is not None:
-                samples.append(voltage)
-
-        return samples
+            v = self.read_ph_voltage_mv()
+            if v is not None:
+                out.append(v)
+        return out
 
     def read_averaged_voltage_mv(self, n_samples: int = 100) -> Optional[float]:
-        """
-        Read multiple samples from pH channel and return average voltage in millivolts
-        Automatically sorts and uses middle 80% of samples to filter outliers
-        """
         samples = self.read_voltage_samples(n_samples)
-
         if not samples:
             return None
-
-        # Sort samples
         samples.sort()
-
-        # Use middle 80% of samples (filter top/bottom 10% outliers)
         trim = len(samples) // 10
-        if trim > 0:
+        if trim:
             samples = samples[trim:-trim]
-
-        # Return average
         return sum(samples) / len(samples) if samples else None
 
     def get_sensor_status(self) -> Dict[str, bool]:
-        """
-        Check which sensors are connected and working
-        Returns dict with connection status
-        """
         status = {
             "ph": False,
             "temperature": False,
-            "adc_initialized": self._initialized
+            "adc_initialized": self._initialized,
         }
-
         if not self._initialized:
             return status
-
-        # Test pH sensor (A2)
         try:
-            ph_voltage = self.read_ph_voltage_mv()
-            if ph_voltage is not None:
+            if self.read_ph_voltage_mv() is not None:
                 status["ph"] = True
-                logger.info(f"✅ pH sensor detected on A2: {ph_voltage:.2f} mV")
         except Exception as e:
-            logger.error(f"❌ pH sensor test failed: {e}")
-
-        # Test temperature sensor (A3)
+            logger.error("pH status check failed: %s", e)
         try:
-            temp_voltage = self.read_temperature_voltage_mv()
-            if temp_voltage is not None:
+            if self.read_temperature_voltage_mv() is not None:
                 status["temperature"] = True
-                logger.info(f"✅ Temperature sensor detected on A3: {temp_voltage:.2f} mV")
         except Exception as e:
-            logger.error(f"❌ Temperature sensor test failed: {e}")
-
+            logger.error("Temp status check failed: %s", e)
         return status
 
-
-# Global singleton instance
+# Global singleton
 _real_adc_instance: Optional[RealADCReader] = None
 
-
 def get_real_adc() -> RealADCReader:
-    """Get or create singleton RealADCReader instance"""
     global _real_adc_instance
     if _real_adc_instance is None:
         _real_adc_instance = RealADCReader()
     return _real_adc_instance
 
-
-# Export REAL_ADC_AVAILABLE for backward compatibility
-REAL_ADC_AVAILABLE = ADS1115_AVAILABLE
+# Backward-compat export
+ADS1115_AVAILABLE = REAL_ADC_AVAILABLE

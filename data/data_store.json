@@ -1,15 +1,15 @@
 {
   "device": "EPT2006",
-  "status": "CALIBRATING",
-  "pH": "CAL",
-  "temp": "156.3",
+  "status": "RUN",
+  "pH": "9.06",
+  "temp": "25.0",
   "bat": "3.90",
   "cal_button": 0,
   "temp_vals": {
     "room": "25.0"
   },
-  "ts": 1762164686.1526382,
-  "calibration_active": true,
+  "ts": 1762442299.72314,
+  "calibration_active": false,
   "cal_mode": 5,
   "current_buffer_index": 0,
   "bufferValue": [
@@ -25,11 +25,11 @@
     10.01
   ],
   "phCalValue": [
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0
+    -181.16690040360018,
+    -135.65188385856916,
+    -126.70425989697956,
+    11.839624371489347,
+    60.10441235002087
   ],
   "phCalValue3": [
     0.0,
@@ -37,14 +37,14 @@
     0.0
   ],
   "phCalCoeff": [
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0,
-    0.0
+    0.06261669700109429,
+    15.35407290919966,
+    0.01564661194983074,
+    8.98249238699854,
+    0.015735086478271522,
+    8.993702486644363,
+    0.01719680194947068,
+    8.976396324527371
   ],
   "phCalCoeff3": [
     0.0,
@@ -53,12 +53,12 @@
     0.0
   ],
   "buf_slope": [
-    0.0,
-    0.0,
-    0.0,
-    0.0
+    0.06261669700109429,
+    0.01564661194983074,
+    0.015735086478271522,
+    0.01719680194947068
   ],
-  "slope_total": 0.0,
+  "slope_total": 164.48993695069117,
   "first_run_flag": 0,
   "manual_calibration_flag": 0,
   "Ro": 0,
@@ -66,29 +66,29 @@
   "SENSORSELECT": 0,
   "adc": {
     "ain0_samples": [
-      2151,
-      2154,
-      2167,
-      2167,
-      2169,
-      2171,
-      2171,
-      2172,
-      2176,
-      2176,
-      2179,
-      2180,
-      2184,
-      2185,
-      2195,
-      2202,
-      2208,
-      2210,
-      2217,
-      2220
+      13,
+      13,
+      13,
+      13,
+      13,
+      13,
+      14,
+      14,
+      14,
+      14,
+      14,
+      15,
+      15,
+      15,
+      15,
+      16,
+      16,
+      16,
+      16,
+      16
     ],
-    "ain0_avg": 1924,
-    "volt": 1.92376
+    "ain0_avg": 5,
+    "volt": 0.00524
   },
   "sensors_connected": {
     "ph": true,
@@ -96,13 +96,13 @@
     "do": false
   },
   "_expected_voltage_mv": 171.26239939559494,
-  "use_dummy_data": false,
-  "voltage_mv": 1923.76,
-  "calibration_step": "1/5",
-  "expected_buffer_ph": 4.01,
-  "data_source": "real_sensor",
+  "use_dummy_data": true,
+  "voltage_mv": 5.24,
+  "calibration_step": "5/5",
+  "expected_buffer_ph": null,
+  "data_source": "dummy",
   "is_calibrated": true,
-  "last_calibration_timestamp": "2025-10-31T17:45:49.456292",
+  "last_calibration_timestamp": "2025-11-06T19:53:47.476940",
   "calibration_started_at": 1761891405.854375,
   "calibration_completed": true
 }

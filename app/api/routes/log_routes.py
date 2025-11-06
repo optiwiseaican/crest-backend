@@ -32,27 +32,27 @@ def get_router(get_current_user_dependency) -> APIRouter:
             date_time = datetime.now().isoformat()
 
             cursor = await db.execute("""
-                                      INSERT INTO temporary_logs (user_id, date_time, ph, temperature,
-                                                                  field1, field2, field3,
-                                                                  custom_field_1, custom_field_2)
-                                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                                      """, (
-                                          current_user["id"], date_time, request.ph, request.temperature,
-                                          request.field1, request.field2, request.field3,
-                                          request.custom_field_1, request.custom_field_2
-                                      ))
+                INSERT INTO temporary_logs (user_id, date_time, ph, temperature,
+                                          field1, field2, field3,
+                                          custom_field_1, custom_field_2)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                current_user["id"], date_time, request.ph, request.temperature,
+                request.field1, request.field2, request.field3,
+                request.custom_field_1, request.custom_field_2
+            ))
             temp_id = cursor.lastrowid
 
             cursor = await db.execute("""
-                                      INSERT INTO all_logs (user_id, date_time, ph, temperature,
-                                                            field1, field2, field3,
-                                                            custom_field_1, custom_field_2)
-                                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                                      """, (
-                                          current_user["id"], date_time, request.ph, request.temperature,
-                                          request.field1, request.field2, request.field3,
-                                          request.custom_field_1, request.custom_field_2
-                                      ))
+                INSERT INTO all_logs (user_id, date_time, ph, temperature,
+                                    field1, field2, field3,
+                                    custom_field_1, custom_field_2)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                current_user["id"], date_time, request.ph, request.temperature,
+                request.field1, request.field2, request.field3,
+                request.custom_field_1, request.custom_field_2
+            ))
 
             await db.commit()
 
@@ -185,6 +185,96 @@ def get_router(get_current_user_dependency) -> APIRouter:
 
         return {"logs": logs}
 
+    # ✅ NEW ENDPOINT: Get logs by date range
+    @router.get("/date-range")
+    async def get_logs_by_date_range(
+            start_date: str = Query(..., description="Start date in ISO format (YYYY-MM-DD)"),
+            end_date: str = Query(..., description="End date in ISO format (YYYY-MM-DD)"),
+            limit: int = Query(1000, ge=1, le=10000),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """
+        Get logs within a specific date range from all_logs table.
+        This endpoint is used for PDF generation and date-filtered queries.
+        """
+        try:
+            # Parse dates
+            start_datetime = datetime.fromisoformat(start_date).replace(hour=0, minute=0, second=0)
+            end_datetime = datetime.fromisoformat(end_date).replace(hour=23, minute=59, second=59)
+
+            user_filter = ""
+            params = [start_datetime.isoformat(), end_datetime.isoformat()]
+
+            if current_user["role"] == "operator":
+                user_filter = "AND user_id = ?"
+                params.append(current_user["id"])
+
+            query = f"""
+                SELECT id, user_id, date_time, ph, temperature,
+                       field1, field2, field3,
+                       custom_field_1, custom_field_2
+                FROM all_logs
+                WHERE date_time >= ? AND date_time <= ?
+                {user_filter}
+                ORDER BY date_time DESC
+                LIMIT ?
+            """
+            params.append(limit)
+
+            cursor = await db.execute(query, tuple(params))
+            rows = await cursor.fetchall()
+
+            logs = []
+            for row in rows:
+                logs.append({
+                    "id": row[0],
+                    "user_id": row[1],
+                    "date_time": row[2],
+                    "ph": row[3],
+                    "temperature": row[4],
+                    "field1": row[5],
+                    "field2": row[6],
+                    "field3": row[7],
+                    "custom_field_1": row[8],
+                    "custom_field_2": row[9],
+                })
+
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="logs_query_date_range",
+                entity_type="log",
+                new_value=f"Queried logs from {start_date} to {end_date}, found {len(logs)} entries",
+                status="success"
+            )
+
+            return {
+                "logs": logs,
+                "count": len(logs),
+                "start_date": start_date,
+                "end_date": end_date
+            }
+
+        except ValueError as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid date format. Use ISO format (YYYY-MM-DD): {str(e)}"
+            )
+        except Exception as e:
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="logs_query_date_range",
+                entity_type="log",
+                status="failed",
+                error_message=str(e)
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to query logs: {str(e)}"
+            )
+
     @router.delete("/temporary")
     async def clear_temporary_logs(
             db: aiosqlite.Connection = Depends(get_db),
@@ -262,7 +352,8 @@ def get_router(get_current_user_dependency) -> APIRouter:
             output = io.StringIO()
             writer = csv.writer(output)
             writer.writerow(
-                ['Date Time', 'pH', 'Temperature', 'Field 1', 'Field 2', 'Field 3', 'Custom Field 1', 'Custom Field 2'])
+                ['Date Time', 'pH', 'Temperature', 'Field 1', 'Field 2', 'Field 3', 'Custom Field 1',
+                 'Custom Field 2'])
             for row in rows:
                 writer.writerow(row)
 
