@@ -22,6 +22,7 @@ dist/
 *.egg-info/
 *.egg
 .eggs/
+data/data_store.json
 
 # Unit test / coverage reports
 htmlcov/
