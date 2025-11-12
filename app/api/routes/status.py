@@ -1,6 +1,42 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from ...infrastructure.json_store import JsonStore
+from ...infrastructure.database import get_db
+import aiosqlite
 import time
+from datetime import datetime
+
+
+def format_last_calibration(timestamp_value) -> str:
+    """Format last calibration timestamp to human readable format"""
+    if not timestamp_value:
+        return "Never"
+
+    try:
+        # Try parsing as ISO format string first
+        if isinstance(timestamp_value, str):
+            cal_dt = datetime.fromisoformat(timestamp_value.replace('Z', ''))
+        # Try parsing as Unix timestamp
+        elif isinstance(timestamp_value, (int, float)):
+            cal_dt = datetime.fromtimestamp(timestamp_value)
+        else:
+            return "Unknown"
+
+        now = datetime.now()
+        diff = now - cal_dt
+
+        if diff.days > 0:
+            return f"{diff.days}d ago"
+        elif diff.seconds >= 3600:
+            hours = diff.seconds // 3600
+            return f"{hours}h ago"
+        elif diff.seconds >= 60:
+            minutes = diff.seconds // 60
+            return f"{minutes}m ago"
+        else:
+            return "Just now"
+    except Exception as e:
+        return "Unknown"
+
 
 def get_router(store: JsonStore) -> APIRouter:
     router = APIRouter()
@@ -10,8 +46,35 @@ def get_router(store: JsonStore) -> APIRouter:
         return {"ok": True, "ts": time.time(), "calibration_active": store.data.get("calibration_active", False)}
 
     @router.get("/api/status")
-    async def api_status():
-        return store.get_all()
+    async def api_status(db: aiosqlite.Connection = Depends(get_db)):
+        data = store.get_all()
+
+        # Count active sensors
+        sensors_connected = data.get("sensors_connected", {"ph": False, "ec": False, "do": False})
+        active_sensors = sum(1 for v in sensors_connected.values() if v)
+
+        # Get logs today count
+        today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        cursor = await db.execute(
+            "SELECT COUNT(*) FROM all_logs WHERE date_time >= ?",
+            (today_start,)
+        )
+        logs_today = (await cursor.fetchone())[0]
+
+        # Get active alerts count
+        active_alerts = 0
+
+        # Get last calibration - using helper function
+        last_cal_timestamp = data.get("last_calibration_timestamp")
+        last_calibration_text = format_last_calibration(last_cal_timestamp)
+
+        return {
+            **data,
+            "active_sensors": str(active_sensors),
+            "logs_today": str(logs_today),
+            "active_alerts": str(active_alerts),
+            "last_calibration": last_calibration_text
+        }
 
     @router.get("/status")
     async def get_status():

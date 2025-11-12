@@ -25,6 +25,9 @@ from .api.routes import auth_routes
 from .api.routes import audit_routes  # Now we import it
 from .api.routes import calibration_history_routes_db
 from .api.routes import log_routes
+from .api.routes import device_routes
+
+
 
 
 # Dependency to get current user
@@ -105,6 +108,11 @@ def create_app() -> FastAPI:
     # Include PUBLIC routers (no authentication required)
     app.include_router(auth_routes.get_router(), tags=["authentication"])
     app.include_router(status_router.get_router(store), tags=["status"])
+
+    app.include_router(
+        device_routes.get_router(store, get_current_user_dependency=get_current_user),
+        tags=["devices"]
+    )
 
     # Include PROTECTED routers (authentication required)
     app.include_router(

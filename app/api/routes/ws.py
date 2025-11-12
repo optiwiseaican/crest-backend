@@ -1,9 +1,12 @@
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 from ...infrastructure.json_store import JsonStore
+from ...infrastructure.database import get_db
+import aiosqlite
 import asyncio
 import logging
 import json
 from typing import Any, Dict
+from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
@@ -19,24 +22,74 @@ def make_json_safe(obj: Any) -> Any:
     elif isinstance(obj, (list, tuple)):
         return [make_json_safe(item) for item in obj]
     else:
-        # Convert any other type to string
         return str(obj)
+
+
+def format_last_calibration(timestamp_value) -> str:
+    """Format last calibration timestamp to human readable format"""
+    if not timestamp_value:
+        return "Never"
+
+    try:
+        # Try parsing as ISO format string first (e.g., "2025-11-11T15:30:28.440922")
+        if isinstance(timestamp_value, str):
+            cal_dt = datetime.fromisoformat(timestamp_value.replace('Z', ''))
+        # Try parsing as Unix timestamp (float/int)
+        elif isinstance(timestamp_value, (int, float)):
+            cal_dt = datetime.fromtimestamp(timestamp_value)
+        else:
+            return "Unknown"
+
+        now = datetime.now()
+        diff = now - cal_dt
+
+        if diff.days > 0:
+            return f"{diff.days}d ago"
+        elif diff.seconds >= 3600:
+            hours = diff.seconds // 3600
+            return f"{hours}h ago"
+        elif diff.seconds >= 60:
+            minutes = diff.seconds // 60
+            return f"{minutes}m ago"
+        else:
+            return "Just now"
+    except Exception as e:
+        logger.error(f"Error formatting calibration timestamp: {e}")
+        return "Unknown"
 
 
 def get_router(store: JsonStore) -> APIRouter:
     router = APIRouter()
 
     @router.websocket("/ws")
-    async def websocket_endpoint(websocket: WebSocket):
+    async def websocket_endpoint(websocket: WebSocket, db: aiosqlite.Connection = Depends(get_db)):
         await websocket.accept()
         logger.info("WebSocket client connected")
 
         try:
             while True:
-                # Send current data to client
                 data = store.get_all()
 
-                # Ensure data is JSON-serializable
+                # Count active sensors
+                sensors_connected = data.get("sensors_connected", {"ph": False, "ec": False, "do": False})
+                active_sensors = sum(1 for v in sensors_connected.values() if v)
+
+                # Get logs today count
+                today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+                cursor = await db.execute(
+                    "SELECT COUNT(*) FROM all_logs WHERE date_time >= ?",
+                    (today_start,)
+                )
+                logs_today = (await cursor.fetchone())[0]
+
+                # Active alerts (placeholder)
+                active_alerts = 0
+
+                # Last calibration - using the helper function
+                last_cal_timestamp = data.get("last_calibration_timestamp")
+                last_calibration_text = format_last_calibration(last_cal_timestamp)
+
+                # Send data with summary
                 await websocket.send_json({
                     "device": data.get("device", "EPT2006"),
                     "status": data.get("status", "RUN"),
@@ -49,14 +102,19 @@ def get_router(store: JsonStore) -> APIRouter:
                     "calibration_active": data.get("calibration_active", False),
                     "calibration_step": data.get("calibration_step"),
                     "expected_buffer_ph": data.get("expected_buffer_ph"),
-                    "sensors_connected": data.get("sensors_connected", {
-                        "ph": False, "ec": False, "do": False
-                    }),
-                    "data_source": data.get("data_source","dummy"),
-                    "ts": data.get("ts", 0)
+                    "sensors_connected": sensors_connected,
+                    "data_source": data.get("data_source", "dummy"),
+                    "is_calibrated": data.get("calibration_completed", False),
+                    "last_calibration_timestamp": last_cal_timestamp,
+                    "ts": data.get("ts", 0),
+                    # Summary data
+                    "active_sensors": str(active_sensors),
+                    "logs_today": str(logs_today),
+                    "active_alerts": str(active_alerts),
+                    "last_calibration": last_calibration_text,
                 })
-                # logger.info(data.get("data_source","dummy"))
-                await asyncio.sleep(0.2)  # Send updates every 200ms
+
+                await asyncio.sleep(0.2)
 
         except WebSocketDisconnect:
             logger.info("WebSocket client disconnected")

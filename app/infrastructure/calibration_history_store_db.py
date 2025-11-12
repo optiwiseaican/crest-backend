@@ -262,3 +262,5 @@ class CalibrationHistoryStore:
             "average_slope": round(avg_slope, 2) if avg_slope else 0,
             "by_user": [dict(u) for u in by_user]
         }
+
+
