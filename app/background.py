@@ -43,6 +43,17 @@ def _read_temperature(use_dummy: bool) -> float:
     return 25.0  # Fallback
 
 
+"""
+Updated background.py with alert checking integration
+Add this import and code to your existing background.py
+"""
+
+# Add this import at the top
+from .services.alert_service import AlertService
+from .infrastructure.database import db_instance
+
+# Update the _tick function to include alert checking
+
 async def _tick(store: JsonStore, service: CalibrationService):
     while True:
         try:
@@ -148,11 +159,28 @@ async def _tick(store: JsonStore, service: CalibrationService):
                         "sensors_connected": sensors_connected
                     })
 
+                    # ============================================
+                    # ✅ NEW: CHECK ALERT THRESHOLDS
+                    # ============================================
+                    try:
+                        # Get database connection
+                        db = await db_instance.get_connection()
+                        alert_service = AlertService(db)
+
+                        # Check pH threshold
+                        await alert_service.check_thresholds('ph', ph_value, temperature)
+
+                        # Check temperature threshold
+                        await alert_service.check_thresholds('temperature', temperature, temperature)
+
+                        await db.close()
+                    except Exception as e:
+                        logger.error(f"Error checking alert thresholds: {e}")
+
         except Exception as e:
             logger.error(f"Error in background tick: {e}", exc_info=True)
 
         await asyncio.sleep(settings.TICK_INTERVAL_SEC)
-
 
 def start_background_task(store: JsonStore, service: CalibrationService) -> _BgHandle:
     task = asyncio.create_task(_tick(store, service))

@@ -235,6 +235,10 @@ class Database:
                              """)
 
             # Temporary logs table
+            # Updated sections for database.py
+            # Add user_name column to both temporary_logs and all_logs tables
+
+            # For temporary_logs table
             await db.execute("""
                              CREATE TABLE IF NOT EXISTS temporary_logs
                              (
@@ -247,6 +251,10 @@ class Database:
                                  INTEGER
                                  NOT
                                  NULL,
+                                 user_name
+                                 TEXT
+                                 DEFAULT
+                                 '',
                                  date_time
                                  TEXT
                                  NOT
@@ -279,12 +287,20 @@ class Database:
                                  TEXT
                                  DEFAULT
                                  '',
+                                 mode
+                                 TEXT
+                                 NOT
+                                 NULL,
                                  created_at
                                  TIMESTAMP
-                                 DEFAULT
-                                 (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                                 FOREIGN
-                                 KEY
+                                 DEFAULT (
+                                 STRFTIME
+                             (
+                                 '%Y-%m-%d %H:%M:%f',
+                                 'now',
+                                 'localtime'
+                             )),
+                                 FOREIGN KEY
                              (
                                  user_id
                              ) REFERENCES users
@@ -294,7 +310,7 @@ class Database:
                                  )
                              """)
 
-            # All logs table
+            # For all_logs table
             await db.execute("""
                              CREATE TABLE IF NOT EXISTS all_logs
                              (
@@ -307,6 +323,10 @@ class Database:
                                  INTEGER
                                  NOT
                                  NULL,
+                                 user_name
+                                 TEXT
+                                 DEFAULT
+                                 '',
                                  date_time
                                  TEXT
                                  NOT
@@ -339,12 +359,20 @@ class Database:
                                  TEXT
                                  DEFAULT
                                  '',
+                                 mode
+                                 TEXT
+                                 NOT
+                                 NULL,
                                  created_at
                                  TIMESTAMP
-                                 DEFAULT
-                                 (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                                 FOREIGN
-                                 KEY
+                                 DEFAULT (
+                                 STRFTIME
+                             (
+                                 '%Y-%m-%d %H:%M:%f',
+                                 'now',
+                                 'localtime'
+                             )),
+                                 FOREIGN KEY
                              (
                                  user_id
                              ) REFERENCES users
@@ -353,6 +381,7 @@ class Database:
                              ) ON DELETE CASCADE
                                  )
                              """)
+
 
             # Devices table
             await db.execute("""
@@ -403,8 +432,63 @@ class Database:
             await db.execute("CREATE INDEX IF NOT EXISTS idx_device_history_device_id ON device_connection_history(device_id)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_device_history_timestamp ON device_connection_history(timestamp)")
 
+            # ============================================
+            # ALERT SYSTEM TABLES
+            # ============================================
+
+            # Alerts table - stores all system alerts
+            await db.execute("""
+                        CREATE TABLE IF NOT EXISTS alerts (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            sensor_type TEXT NOT NULL,
+                            alert_type TEXT NOT NULL,
+                            severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
+                            title TEXT NOT NULL,
+                            message TEXT NOT NULL,
+                            current_value REAL,
+                            threshold_value REAL,
+                            is_active BOOLEAN DEFAULT TRUE,
+                            acknowledged BOOLEAN DEFAULT FALSE,
+                            acknowledged_at TIMESTAMP,
+                            acknowledged_by INTEGER REFERENCES users(id),
+                            resolved_at TIMESTAMP,
+                            resolved_by INTEGER REFERENCES users(id),
+                            metadata TEXT,
+                            created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime'))
+                        )
+                    """)
+
+            # Alert settings table - stores threshold configurations
+            await db.execute("""
+                        CREATE TABLE IF NOT EXISTS alert_settings (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            sensor_type TEXT UNIQUE NOT NULL,
+                            mode TEXT NOT NULL CHECK (mode IN ('Min Only', 'Max Only', 'Both')),
+                            min_value REAL NOT NULL,
+                            max_value REAL NOT NULL,
+                            enabled BOOLEAN DEFAULT TRUE,
+                            severity TEXT NOT NULL CHECK (severity IN ('Info', 'Warning', 'Critical')),
+                            created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                            updated_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                            created_by INTEGER REFERENCES users(id),
+                            updated_by INTEGER REFERENCES users(id)
+                        )
+                    """)
+
+            # Create indexes for alerts
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_sensor_type ON alerts(sensor_type)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_is_active ON alerts(is_active)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_alert_settings_sensor_type ON alert_settings(sensor_type)")
+
+
+            # Seed default alert settings
+            await self._seed_default_alert_settings(db)
+
             await db.commit()
             logger.info("✅ Database initialized successfully")
+            logger.info("✅ Alert tables created successfully")
 
             # Insert default module permissions
             await self._create_default_permissions(db)
@@ -414,6 +498,28 @@ class Database:
 
             # Seed default devices
             await self._seed_devices(db)
+
+    async def _seed_default_alert_settings(self, db: aiosqlite.Connection):
+        """Seed default alert threshold settings"""
+        cursor = await db.execute("SELECT COUNT(*) FROM alert_settings")
+        count = (await cursor.fetchone())[0]
+
+        if count == 0:
+            default_settings = [
+                # pH sensor settings
+                ('ph', 'Both', 6.0, 8.0, True, 'Warning'),
+                # Temperature sensor settings
+                ('temperature', 'Max Only', 0.0, 30.0, True, 'Warning'),
+            ]
+
+            for sensor_type, mode, min_val, max_val, enabled, severity in default_settings:
+                await db.execute("""
+                    INSERT INTO alert_settings (sensor_type, mode, min_value, max_value, enabled, severity)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (sensor_type, mode, min_val, max_val, enabled, severity))
+
+            await db.commit()
+            logger.info("✅ Default alert settings seeded")
 
     async def _create_default_permissions(self, db: aiosqlite.Connection):
         """Create default module permissions for each role"""

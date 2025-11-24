@@ -17,6 +17,7 @@ class CreateLogRequest(BaseModel):
     field3: str = ""
     custom_field_1: str = ""
     custom_field_2: str = ""
+    mode: str = ""
 
 
 def get_router(get_current_user_dependency) -> APIRouter:
@@ -30,28 +31,29 @@ def get_router(get_current_user_dependency) -> APIRouter:
     ):
         try:
             date_time = datetime.now().isoformat()
+            user_name = current_user.get("username", "")  # ✅ Get username from current user
 
             cursor = await db.execute("""
-                INSERT INTO temporary_logs (user_id, date_time, ph, temperature,
+                INSERT INTO temporary_logs (user_id, user_name, date_time, ph, temperature,
                                           field1, field2, field3,
-                                          custom_field_1, custom_field_2)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                          custom_field_1, custom_field_2, mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                current_user["id"], date_time, request.ph, request.temperature,
+                current_user["id"], user_name, date_time, request.ph, request.temperature,
                 request.field1, request.field2, request.field3,
-                request.custom_field_1, request.custom_field_2
+                request.custom_field_1, request.custom_field_2, request.mode
             ))
             temp_id = cursor.lastrowid
 
             cursor = await db.execute("""
-                INSERT INTO all_logs (user_id, date_time, ph, temperature,
+                INSERT INTO all_logs (user_id, user_name, date_time, ph, temperature,
                                     field1, field2, field3,
-                                    custom_field_1, custom_field_2)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    custom_field_1, custom_field_2, mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                current_user["id"], date_time, request.ph, request.temperature,
+                current_user["id"], user_name, date_time, request.ph, request.temperature,
                 request.field1, request.field2, request.field3,
-                request.custom_field_1, request.custom_field_2
+                request.custom_field_1, request.custom_field_2, request.mode
             ))
 
             await db.commit()
@@ -70,6 +72,8 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 "message": "Log created successfully",
                 "log": {
                     "id": temp_id,
+                    "user_id": current_user["id"],
+                    "user_name": user_name,  # ✅ Include user_name in response
                     "date_time": date_time,
                     "ph": request.ph,
                     "temperature": request.temperature,
@@ -78,6 +82,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
                     "field3": request.field3,
                     "custom_field_1": request.custom_field_1,
                     "custom_field_2": request.custom_field_2,
+                    "mode": request.mode
                 }
             }
 
@@ -110,9 +115,9 @@ def get_router(get_current_user_dependency) -> APIRouter:
             params.append(current_user["id"])
 
         query = f"""
-            SELECT id, user_id, date_time, ph, temperature,
+            SELECT id, user_id, user_name, date_time, ph, temperature,
                    field1, field2, field3,
-                   custom_field_1, custom_field_2
+                   custom_field_1, custom_field_2, mode
             FROM temporary_logs
             {user_filter}
             ORDER BY date_time DESC
@@ -128,14 +133,16 @@ def get_router(get_current_user_dependency) -> APIRouter:
             logs.append({
                 "id": row[0],
                 "user_id": row[1],
-                "date_time": row[2],
-                "ph": row[3],
-                "temperature": row[4],
-                "field1": row[5],
-                "field2": row[6],
-                "field3": row[7],
-                "custom_field_1": row[8],
-                "custom_field_2": row[9],
+                "user_name": row[2],  # ✅ Include user_name
+                "date_time": row[3],
+                "ph": row[4],
+                "temperature": row[5],
+                "field1": row[6],
+                "field2": row[7],
+                "field3": row[8],
+                "custom_field_1": row[9],
+                "custom_field_2": row[10],
+                "mode": row[11]
             })
 
         return {"logs": logs}
@@ -155,9 +162,9 @@ def get_router(get_current_user_dependency) -> APIRouter:
             params.append(current_user["id"])
 
         query = f"""
-            SELECT id, user_id, date_time, ph, temperature,
+            SELECT id, user_id, user_name, date_time, ph, temperature,
                    field1, field2, field3,
-                   custom_field_1, custom_field_2
+                   custom_field_1, custom_field_2, mode
             FROM all_logs
             {user_filter}
             ORDER BY date_time DESC
@@ -173,19 +180,20 @@ def get_router(get_current_user_dependency) -> APIRouter:
             logs.append({
                 "id": row[0],
                 "user_id": row[1],
-                "date_time": row[2],
-                "ph": row[3],
-                "temperature": row[4],
-                "field1": row[5],
-                "field2": row[6],
-                "field3": row[7],
-                "custom_field_1": row[8],
-                "custom_field_2": row[9],
+                "user_name": row[2],  # ✅ Include user_name
+                "date_time": row[3],
+                "ph": row[4],
+                "temperature": row[5],
+                "field1": row[6],
+                "field2": row[7],
+                "field3": row[8],
+                "custom_field_1": row[9],
+                "custom_field_2": row[10],
+                "mode": row[11]
             })
 
         return {"logs": logs}
 
-    # ✅ NEW ENDPOINT: Get logs by date range
     @router.get("/date-range")
     async def get_logs_by_date_range(
             start_date: str = Query(..., description="Start date in ISO format (YYYY-MM-DD)"),
@@ -194,12 +202,8 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        """
-        Get logs within a specific date range from all_logs table.
-        This endpoint is used for PDF generation and date-filtered queries.
-        """
+        """Get logs within a specific date range from all_logs table."""
         try:
-            # Parse dates
             start_datetime = datetime.fromisoformat(start_date).replace(hour=0, minute=0, second=0)
             end_datetime = datetime.fromisoformat(end_date).replace(hour=23, minute=59, second=59)
 
@@ -211,9 +215,9 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 params.append(current_user["id"])
 
             query = f"""
-                SELECT id, user_id, date_time, ph, temperature,
+                SELECT id, user_id, user_name, date_time, ph, temperature,
                        field1, field2, field3,
-                       custom_field_1, custom_field_2
+                       custom_field_1, custom_field_2, mode
                 FROM all_logs
                 WHERE date_time >= ? AND date_time <= ?
                 {user_filter}
@@ -230,14 +234,16 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 logs.append({
                     "id": row[0],
                     "user_id": row[1],
-                    "date_time": row[2],
-                    "ph": row[3],
-                    "temperature": row[4],
-                    "field1": row[5],
-                    "field2": row[6],
-                    "field3": row[7],
-                    "custom_field_1": row[8],
-                    "custom_field_2": row[9],
+                    "user_name": row[2],  # ✅ Include user_name
+                    "date_time": row[3],
+                    "ph": row[4],
+                    "temperature": row[5],
+                    "field1": row[6],
+                    "field2": row[7],
+                    "field3": row[8],
+                    "custom_field_1": row[9],
+                    "custom_field_2": row[10],
+                    "mode": row[11]
                 })
 
             await AuditService.log_action(
@@ -340,7 +346,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             query = f"""
                 SELECT date_time, ph, temperature,
                        field1, field2, field3,
-                       custom_field_1, custom_field_2
+                       custom_field_1, custom_field_2, mode, user_name
                 FROM {table}
                 {user_filter}
                 ORDER BY date_time DESC
@@ -352,8 +358,9 @@ def get_router(get_current_user_dependency) -> APIRouter:
             output = io.StringIO()
             writer = csv.writer(output)
             writer.writerow(
-                ['Date Time', 'pH', 'Temperature', 'Field 1', 'Field 2', 'Field 3', 'Custom Field 1',
-                 'Custom Field 2'])
+                ['Date Time', 'pH', 'Temperature', 'Field 1', 'Field 2', 'Field 3',
+                 'Custom Field 1', 'Custom Field 2', 'Mode', 'User']  # ✅ Include User column
+            )
             for row in rows:
                 writer.writerow(row)
 
