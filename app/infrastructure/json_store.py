@@ -25,7 +25,6 @@ class JsonStore:
             "cal_button": 0,
             "temp_vals": {"room": "25.0"},
             "ts": time.time(),
-            "use_dummy_data": True,
             "calibration_active": False,
             "calibration_step": None,
             "expected_buffer_ph": None,
@@ -56,7 +55,6 @@ class JsonStore:
 
     def _write_sync(self, data: Dict[str, Any]) -> None:
         try:
-            # Ensure data is JSON serializable before writing
             json_str = json.dumps(data, indent=2)
             tmp = self.path.with_suffix(".tmp")
             tmp.write_text(json_str)

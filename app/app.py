@@ -13,24 +13,19 @@ from .infrastructure.ws_manager import WSManager
 from .services.calibration_service import CalibrationService
 from .services.auth_service import AuthService
 from .domain.calibration_engine import CalibrationEngine
-from .domain.dummy_voltage import DummyVoltageGenerator
 from .background import start_background_task, stop_background_task
 
 # Import routers
 from .api.routes import status as status_router
 from .api.routes import calibration as calibration_router
 from .api.routes import ws as ws_router
-from .api.routes import sensor_mode as sensor_mode_router
 from .api.routes import auth_routes
-from .api.routes import audit_routes  # Now we import it
+from .api.routes import audit_routes
 from .api.routes import calibration_history_routes_db
 from .api.routes import log_routes
 from .api.routes import device_routes
 
 
-
-
-# Dependency to get current user
 async def get_current_user(
         authorization: Optional[str] = Header(None),
         db: aiosqlite.Connection = Depends(get_db)
@@ -57,34 +52,26 @@ async def get_current_user(
 def create_app() -> FastAPI:
     configure_logging()
 
-    # Initialize JSON store
     store_path = Path(settings.DATA_STORE_PATH).resolve()
     store = JsonStore(store_path)
 
-    # Initialize WebSocket manager
     ws_manager = WSManager()
 
-    # Initialize calibration components
     engine = CalibrationEngine()
-    dummy = DummyVoltageGenerator()
-    service = CalibrationService(store=store, engine=engine, dummy=dummy)
+    service = CalibrationService(store=store, engine=engine)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         """Application lifespan - startup and shutdown"""
-        # Startup
         print("🚀 Starting CREST Backend API...")
 
-        # Initialize database
         await db_instance.init_database()
 
-        # Start background task
         bg = start_background_task(store=store, service=service)
         print("✅ Background task started")
 
         yield
 
-        # Shutdown
         print("🛑 Shutting down CREST Backend API...")
         await stop_background_task(bg)
         print("✅ Background task stopped")
@@ -96,7 +83,6 @@ def create_app() -> FastAPI:
         lifespan=lifespan
     )
 
-    # CORS middleware
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -105,7 +91,6 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # Include PUBLIC routers (no authentication required)
     app.include_router(auth_routes.get_router(), tags=["authentication"])
     app.include_router(status_router.get_router(store), tags=["status"])
 
@@ -114,20 +99,15 @@ def create_app() -> FastAPI:
         tags=["devices"]
     )
 
-    # Include PROTECTED routers (authentication required)
     app.include_router(
         calibration_router.get_router(service, get_current_user_dependency=get_current_user),
         tags=["calibration"]
     )
     app.include_router(ws_router.get_router(store), tags=["websocket"])
-    app.include_router(
-        sensor_mode_router.get_router(store, get_current_user_dependency=get_current_user),
-        tags=["sensor"]
-    )
-    # Mount audit routes at /api/audit (NOT under /api/auth)
+
     app.include_router(
         audit_routes.get_router(get_current_user_dependency=get_current_user),
-        prefix="/api",  # This makes it /api/audit
+        prefix="/api",
         tags=["audit"]
     )
     app.include_router(
@@ -154,7 +134,7 @@ def create_app() -> FastAPI:
             "endpoints": {
                 "auth": "/api/auth/*",
                 "calibration": "/api/calibration/*",
-                "audit": "/api/audit/*",  # Now at /api/audit
+                "audit": "/api/audit/*",
                 "logs": "/api/logs/*",
                 "status": "/api/status",
                 "docs": "/docs"

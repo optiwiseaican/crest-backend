@@ -1,8 +1,11 @@
-import asyncio, math, time, random, logging
+import asyncio, math, time, logging
 from .config import settings
 from .infrastructure.json_store import JsonStore
 from .services.calibration_service import CalibrationService
 from .domain.adc import read_adc_counts, counts_to_volt
+from .services.alert_service import AlertService
+from .infrastructure.database import db_instance
+from .domain.real_adc import get_real_adc
 
 logger = logging.getLogger(__name__)
 
@@ -12,27 +15,9 @@ class _BgHandle:
         self.task = task
 
 
-def _check_real_sensor_available(use_dummy: bool) -> bool:
-    if use_dummy:
-        return False
-
-    try:
-        from .domain.real_adc import get_real_adc, REAL_ADC_AVAILABLE
-        if not REAL_ADC_AVAILABLE:
-            return False
-        adc = get_real_adc()
-        return adc.is_available()
-    except:
-        return False
-
-
-def _read_temperature(use_dummy: bool) -> float:
+def _read_temperature() -> float:
     """Read temperature from A3 sensor"""
-    if use_dummy:
-        return 25.0
-    
     try:
-        from .domain.real_adc import get_real_adc
         adc = get_real_adc()
         if adc.is_available():
             temp_c = adc.read_temperature_celsius()
@@ -40,46 +25,30 @@ def _read_temperature(use_dummy: bool) -> float:
                 return temp_c
     except Exception as e:
         logger.error(f"Error reading temperature: {e}")
-    return 25.0  # Fallback
 
+    raise RuntimeError("Failed to read temperature sensor")
 
-"""
-Updated background.py with alert checking integration
-Add this import and code to your existing background.py
-"""
-
-# Add this import at the top
-from .services.alert_service import AlertService
-from .infrastructure.database import db_instance
-
-# Update the _tick function to include alert checking
 
 async def _tick(store: JsonStore, service: CalibrationService):
     while True:
         try:
             state = store.get_all()
-            use_dummy = state.get("use_dummy_data", True)
 
-            real_sensor_available = _check_real_sensor_available(use_dummy)
+            adc = get_real_adc()
+            if not adc.is_available():
+                logger.error("Real ADC not available")
+                await asyncio.sleep(settings.TICK_INTERVAL_SEC)
+                continue
 
-            if use_dummy:
-                data_source = "dummy"
-                sensor_connected = True
-            else:
-                if real_sensor_available:
-                    data_source = "real_sensor"
-                    sensor_connected = True
-                else:
-                    data_source = "fallback_dummy"
-                    sensor_connected = False
+            sensor_connected = True
+            data_source = "real_sensor"
 
-            ain0_samples = read_adc_counts(state, 0, 100, use_dummy=use_dummy)
+            ain0_samples = read_adc_counts(state, 0, 100)
             ain0_avg = sum(ain0_samples) / len(ain0_samples) if ain0_samples else 0
             volt = counts_to_volt(ain0_avg)
             voltage_mv = volt * 1000
 
-            # Read temperature from sensor
-            temperature = _read_temperature(use_dummy)
+            temperature = _read_temperature()
 
             sensors_connected = {
                 "ph": sensor_connected,
@@ -159,18 +128,12 @@ async def _tick(store: JsonStore, service: CalibrationService):
                         "sensors_connected": sensors_connected
                     })
 
-                    # ============================================
-                    # ✅ NEW: CHECK ALERT THRESHOLDS
-                    # ============================================
+                    # Check alert thresholds
                     try:
-                        # Get database connection
                         db = await db_instance.get_connection()
                         alert_service = AlertService(db)
 
-                        # Check pH threshold
                         await alert_service.check_thresholds('ph', ph_value, temperature)
-
-                        # Check temperature threshold
                         await alert_service.check_thresholds('temperature', temperature, temperature)
 
                         await db.close()
@@ -181,6 +144,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
             logger.error(f"Error in background tick: {e}", exc_info=True)
 
         await asyncio.sleep(settings.TICK_INTERVAL_SEC)
+
 
 def start_background_task(store: JsonStore, service: CalibrationService) -> _BgHandle:
     task = asyncio.create_task(_tick(store, service))

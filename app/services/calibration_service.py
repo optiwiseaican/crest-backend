@@ -3,14 +3,12 @@ from typing import Dict, List
 from datetime import datetime
 from ..infrastructure.json_store import JsonStore
 from ..domain.calibration_engine import CalibrationEngine
-from ..domain.dummy_voltage import DummyVoltageGenerator
 
 
 class CalibrationService:
-    def __init__(self, store: JsonStore, engine: CalibrationEngine, dummy: DummyVoltageGenerator):
+    def __init__(self, store: JsonStore, engine: CalibrationEngine):
         self.store = store
         self.engine = engine
-        self.dummy = dummy
 
     async def start(self, mode_label: str = "5_point") -> Dict:
         if mode_label != "5_point":
@@ -31,15 +29,10 @@ class CalibrationService:
         if buffer_index < 0 or buffer_index > 4:
             return {"error": "Invalid buffer_index. Must be 0-4"}
 
-        # Check if using dummy or real sensor
-        use_dummy = state.get("use_dummy_data", True)
-
-        if use_dummy:
-            voltage_mv = self.dummy.get_voltage_for_buffer(buffer_ph, noise_level=1.5)
-        else:
-            from ..domain.adc import read_adc_voltage_mv
-            voltage_mv = read_adc_voltage_mv(use_dummy=False)
-            voltage_mv += random.uniform(-0.5, 0.5)
+        # Read from real sensor
+        from ..domain.adc import read_adc_voltage_mv
+        voltage_mv = read_adc_voltage_mv()
+        voltage_mv += random.uniform(-0.5, 0.5)
 
         arr = state.get("phCalValue", [0.0] * 5).copy()
         arr[buffer_index] = voltage_mv
@@ -53,7 +46,7 @@ class CalibrationService:
             "buffer_ph": buffer_ph,
             "captured_voltage": voltage_mv,
             "message": f"Captured buffer {buffer_index}: {buffer_ph} pH → {voltage_mv:.2f} mV",
-            "data_source": "dummy" if use_dummy else "real_sensor"
+            "data_source": "real_sensor"
         }
 
     async def finalize(self) -> Dict:
@@ -64,7 +57,6 @@ class CalibrationService:
         buffer_phs: List[float] = state.get("bufferValue", [])
         voltages: List[float] = state.get("phCalValue", [])
         if any(v == 0.0 for v in voltages):
-            # Reset calibration_active even when finalize fails
             await self.store.set_many({
                 "calibration_active": False,
                 "current_buffer_index": 0
@@ -73,7 +65,6 @@ class CalibrationService:
 
         coeffs, slopes, slope_pct = self.engine.calculate_5point_coefficients(buffer_phs, voltages)
 
-        # ✅ FIX: Add calibration_completed and last_calibration_timestamp
         await self.store.set_many({
             "phCalCoeff": coeffs,
             "buf_slope": slopes,
@@ -81,8 +72,8 @@ class CalibrationService:
             "calibration_active": False,
             "first_run_flag": 0,
             "current_buffer_index": 0,
-            "calibration_completed": True,  # ✅ ADDED
-            "last_calibration_timestamp": datetime.now().isoformat()  # ✅ ADDED
+            "calibration_completed": True,
+            "last_calibration_timestamp": datetime.now().isoformat()
         })
 
         return {
