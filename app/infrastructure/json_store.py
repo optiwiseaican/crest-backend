@@ -108,9 +108,9 @@ class JsonStore:
             # Atomic rename
             tmp.replace(self.path)
 
-            print(f"💾 Wrote to disk: {self.path}")
-            print(f"  buffer_values_3pt: {data.get('buffer_values_3pt')}")
-            print(f"  buffer_values_5pt: {data.get('buffer_values_5pt')}")
+            # print(f"💾 Wrote to disk: {self.path}")
+            # print(f"  buffer_values_3pt: {data.get('buffer_values_3pt')}")
+            # print(f"  buffer_values_5pt: {data.get('buffer_values_5pt')}")
         except Exception as e:
             logger.error(f"Error writing JSON: {e}")
             print(f"❌ Error writing JSON: {e}")

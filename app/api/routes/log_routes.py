@@ -6,8 +6,10 @@ import csv
 import io
 
 from ...infrastructure.database import get_db
-from ...services.audit_service import AuditService
+from ...services.audit_service import AuditService, logger
 
+from datetime import datetime
+from ...hardware.thermal_printer import get_printer
 
 class CreateLogRequest(BaseModel):
     ph: float
@@ -22,6 +24,107 @@ class CreateLogRequest(BaseModel):
 
 def get_router(get_current_user_dependency) -> APIRouter:
     router = APIRouter(prefix="/api/logs", tags=["logs"])
+
+    @router.post("/create-and-print")
+    async def create_log_and_print(
+            request: CreateLogRequest,
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """
+        Create a log entry and immediately print receipt.
+        Returns: {log: {...}, printed: true/false}
+        """
+        try:
+            # 1. Create log entry in database
+            date_time = datetime.now().isoformat()
+            user_name = current_user.get("username", "Unknown")
+
+            cursor = await db.execute("""
+                INSERT INTO temporary_logs (user_id, user_name, date_time, ph, temperature,
+                                          field1, field2, field3,
+                                          custom_field_1, custom_field_2, mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                current_user["id"], user_name, date_time, request.ph, request.temperature,
+                request.field1, request.field2, request.field3,
+                request.custom_field_1, request.custom_field_2, request.mode
+            ))
+            temp_id = cursor.lastrowid
+
+            cursor = await db.execute("""
+                INSERT INTO all_logs (user_id, user_name, date_time, ph, temperature,
+                                    field1, field2, field3,
+                                    custom_field_1, custom_field_2, mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                current_user["id"], user_name, date_time, request.ph, request.temperature,
+                request.field1, request.field2, request.field3,
+                request.custom_field_1, request.custom_field_2, request.mode
+            ))
+
+            await db.commit()
+
+            # 2. Print receipt
+            printer = get_printer()
+            printed = False
+
+            if printer.is_available():
+                printed = printer.print_ph_log_receipt(
+                    timestamp=datetime.now(),
+                    project_name=request.field1 or "Lab Measurement",
+                    sensor_name="PH",
+                    ph_value=request.ph,
+                    temperature=request.temperature,
+                    user_name=user_name,
+                )
+            else:
+                logger.warning("Printer not available - log saved but not printed")
+
+            # 3. Audit log
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="log_create_and_print",
+                entity_type="log",
+                entity_id=str(temp_id),
+                new_value=f"pH: {request.ph}, Temp: {request.temperature}, Printed: {printed}",
+                status="success"
+            )
+
+            return {
+                "message": "Log created and printed" if printed else "Log created (print failed)",
+                "log": {
+                    "id": temp_id,
+                    "user_id": current_user["id"],
+                    "user_name": user_name,
+                    "date_time": date_time,
+                    "ph": request.ph,
+                    "temperature": request.temperature,
+                    "field1": request.field1,
+                    "field2": request.field2,
+                    "field3": request.field3,
+                    "custom_field_1": request.custom_field_1,
+                    "custom_field_2": request.custom_field_2,
+                    "mode": request.mode
+                },
+                "printed": printed
+            }
+
+        except Exception as e:
+            logger.error(f"Error in create_log_and_print: {e}")
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="log_create_and_print",
+                entity_type="log",
+                status="failed",
+                error_message=str(e)
+            )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to create and print log: {str(e)}"
+            )
 
     @router.post("")
     async def create_log(

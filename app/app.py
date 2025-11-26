@@ -24,6 +24,7 @@ from .api.routes import audit_routes
 from .api.routes import calibration_history_routes_db
 from .api.routes import log_routes
 from .api.routes import device_routes
+from .hardware.thermal_printer import get_printer
 
 
 async def get_current_user(
@@ -67,6 +68,14 @@ def create_app() -> FastAPI:
 
         await db_instance.init_database()
 
+        # ✅ Initialize thermal printer
+        printer = get_printer()
+        if printer.is_available():
+            print("✅ Thermal printer initialized")
+            printer.print_test_receipt()
+        else:
+            print("⚠️ Thermal printer not found (logs will still save)")
+
         bg = start_background_task(store=store, service=service)
         print("✅ Background task started")
 
@@ -74,6 +83,7 @@ def create_app() -> FastAPI:
 
         print("🛑 Shutting down CREST Backend API...")
         await stop_background_task(bg)
+        printer.close()
         print("✅ Background task stopped")
 
     app = FastAPI(
