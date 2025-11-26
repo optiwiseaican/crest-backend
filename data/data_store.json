@@ -1,7 +1,7 @@
 {
   "device": "EPT2006",
-  "status": "RUN",
-  "pH": "9.19",
+  "status": "ADC_ERROR",
+  "pH": "ERR",
   "temp": "25.0",
   "bat": "3.90",
   "cal_button": 0,
@@ -91,7 +91,7 @@
     "volt": 0.01435
   },
   "sensors_connected": {
-    "ph": true,
+    "ph": false,
     "ec": false,
     "do": false
   },
@@ -100,7 +100,7 @@
   "voltage_mv": 14.35,
   "calibration_step": "5/5",
   "expected_buffer_ph": 10.01,
-  "data_source": "dummy",
+  "data_source": "adc_error",
   "is_calibrated": true,
   "last_calibration_timestamp": "2025-11-15T12:32:14.432452",
   "calibration_started_at": 1761891405.854375,

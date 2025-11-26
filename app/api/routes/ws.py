@@ -31,10 +31,8 @@ def format_last_calibration(timestamp_value) -> str:
         return "Never"
 
     try:
-        # Try parsing as ISO format string first (e.g., "2025-11-11T15:30:28.440922")
         if isinstance(timestamp_value, str):
             cal_dt = datetime.fromisoformat(timestamp_value.replace('Z', ''))
-        # Try parsing as Unix timestamp (float/int)
         elif isinstance(timestamp_value, (int, float)):
             cal_dt = datetime.fromtimestamp(timestamp_value)
         else:
@@ -64,7 +62,6 @@ def get_router(store: JsonStore) -> APIRouter:
     @router.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket, db: aiosqlite.Connection = Depends(get_db)):
         await websocket.accept()
-        # logger.info("WebSocket client connected")
 
         try:
             while True:
@@ -85,11 +82,11 @@ def get_router(store: JsonStore) -> APIRouter:
                 # Active alerts (placeholder)
                 active_alerts = 0
 
-                # Last calibration - using the helper function
+                # Last calibration
                 last_cal_timestamp = data.get("last_calibration_timestamp")
                 last_calibration_text = format_last_calibration(last_cal_timestamp)
 
-                # Send data with summary
+                # ✅ Send complete data with all fields
                 await websocket.send_json({
                     "device": data.get("device", "EPT2006"),
                     "status": data.get("status", "RUN"),
@@ -102,15 +99,21 @@ def get_router(store: JsonStore) -> APIRouter:
                     "calibration_active": data.get("calibration_active", False),
                     "calibration_step": data.get("calibration_step"),
                     "expected_buffer_ph": data.get("expected_buffer_ph"),
+                    "cal_mode": data.get("cal_mode", 5),
+                    "current_buffer_index": data.get("current_buffer_index", 0),
+                    "bufferValue": data.get("bufferValue", []),
+                    "phCalValue": data.get("phCalValue", []),
+                    "phCalCoeff": data.get("phCalCoeff", []),
+                    "buf_slope": data.get("buf_slope", []),
                     "sensors_connected": sensors_connected,
                     "data_source": data.get("data_source", "dummy"),
                     "is_calibrated": data.get("calibration_completed", False),
                     "last_calibration_timestamp": last_cal_timestamp,
                     "ts": data.get("ts", 0),
-                    # Summary data
-                    "active_sensors": str(active_sensors),
-                    "logs_today": str(logs_today),
-                    "active_alerts": str(active_alerts),
+                    # ✅ FIX: Send as integers, not strings
+                    "active_sensors": active_sensors,
+                    "logs_today": logs_today,
+                    "active_alerts": active_alerts,
                     "last_calibration": last_calibration_text,
                 })
 

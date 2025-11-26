@@ -70,9 +70,9 @@ def get_router(store: JsonStore) -> APIRouter:
 
         return {
             **data,
-            "active_sensors": str(active_sensors),
-            "logs_today": str(logs_today),
-            "active_alerts": str(active_alerts),
+            "active_sensors": active_sensors,  # ✅ REMOVE str()
+            "logs_today": logs_today,  # ✅ REMOVE str()
+            "active_alerts": active_alerts,  # ✅ REMOVE str()
             "last_calibration": last_calibration_text
         }
 
