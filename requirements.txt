@@ -8,3 +8,6 @@ passlib[bcrypt]
 PyJWT
 python-multipart
 adafruit-circuitpython-ads1x15
+matplotlib>=3.7.0
+numpy>=1.24.0
+scipy>=1.11.0
