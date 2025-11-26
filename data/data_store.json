@@ -14,7 +14,7 @@
   "current_buffer_index": 0,
   "bufferValue": [
     4.01,
-    6.86,
+    34.0,
     7.0,
     9.18,
     10.01
@@ -104,5 +104,17 @@
   "is_calibrated": true,
   "last_calibration_timestamp": "2025-11-15T12:32:14.432452",
   "calibration_started_at": 1761891405.854375,
-  "calibration_completed": true
+  "calibration_completed": true,
+  "buffer_values_3pt": [
+    4.01,
+    3024.0,
+    10.01
+  ],
+  "buffer_values_5pt": [
+    4.01,
+    34.0,
+    7.0,
+    9.18,
+    10.01
+  ]
 }

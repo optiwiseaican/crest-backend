@@ -64,7 +64,7 @@ def get_router(store: JsonStore) -> APIRouter:
     @router.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket, db: aiosqlite.Connection = Depends(get_db)):
         await websocket.accept()
-        logger.info("WebSocket client connected")
+        # logger.info("WebSocket client connected")
 
         try:
             while True:

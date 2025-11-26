@@ -91,18 +91,18 @@ def get_router(store: JsonStore) -> APIRouter:
             })
         }
 
-    @router.get("/api/calibration/status")
-    async def calibration_status():
-        state = store.get_all()
-        return {
-            "active": state.get("calibration_active", False),
-            "mode": "5_point",
-            "current_buffer_index": state.get("current_buffer_index", 0),
-            "buffers": state.get("bufferValue", []),
-            "captured_voltages": state.get("phCalValue", []),
-            "coefficients": state.get("phCalCoeff", []),
-            "slopes": state.get("buf_slope", []),
-            "slope_average": state.get("slope_total", 0.0),
-        }
+    # @router.get("/api/calibration/status")
+    # async def calibration_status():
+    #     state = store.get_all()
+    #     return {
+    #         "active": state.get("calibration_active", False),
+    #         "mode": "5_point",
+    #         "current_buffer_index": state.get("current_buffer_index", 0),
+    #         "buffers": state.get("bufferValue", []),
+    #         "captured_voltages": state.get("phCalValue", []),
+    #         "coefficients": state.get("phCalCoeff", []),
+    #         "slopes": state.get("buf_slope", []),
+    #         "slope_average": state.get("slope_total", 0.0),
+    #     }
 
     return router

@@ -36,7 +36,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
 
             adc = get_real_adc()
             if not adc.is_available():
-                logger.error("Real ADC not available")
+                # logger.error("Real ADC not available")
                 await asyncio.sleep(settings.TICK_INTERVAL_SEC)
                 continue
 
