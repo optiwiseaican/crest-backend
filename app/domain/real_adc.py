@@ -1,6 +1,6 @@
 """
 Real ADS1115 ADC Interface for pH Sensor and Temperature.
-- A2: pH probe amplifier
+- A0: pH probe amplifier
 - A3: Temperature sensor
 
 Updated with phlive.py stable reading logic:
@@ -60,7 +60,7 @@ class RealADCReader:
     def __init__(self):
         self._initialized = False
         self.adc = None
-        self.ph_channel = None   # A2 for pH probe
+        self.ph_channel = None   # A0 for pH probe
         self.temp_channel = None # A3 for temperature
 
         # EMA filter state (matches phlive.py)
@@ -82,14 +82,14 @@ class RealADCReader:
             self.adc.data_rate = 16    # Stable conversion rate
 
             # Use official constants if present
-            ch_p2 = getattr(_ADS, "P2", 2)
+            ch_p0 = getattr(_ADS, "P0", 0)  # ✅ Changed to A0
             ch_p3 = getattr(_ADS, "P3", 3)
 
-            self.ph_channel = _AnalogIn(self.adc, ch_p2)   # A2
-            self.temp_channel = _AnalogIn(self.adc, ch_p3) # A3
+            self.ph_channel = _AnalogIn(self.adc, ch_p0)   # ✅ A0 for pH
+            self.temp_channel = _AnalogIn(self.adc, ch_p3) # A3 for temperature
 
             self._initialized = True
-            logger.info("✅ ADS1115 initialized (pH=A2, Temp=A3, gain=1, data_rate=16)")
+            logger.info("✅ ADS1115 initialized (pH=A0, Temp=A3, gain=1, data_rate=16)")
         except Exception as e:
             logger.error("❌ Failed to initialize ADS1115: %s", e)
             self._initialized = False
