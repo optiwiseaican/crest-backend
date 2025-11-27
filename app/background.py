@@ -32,34 +32,25 @@ def _read_temperature() -> float:
 def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
     """
     Check if pH sensor is actually connected and responding.
-
-    A connected sensor should:
-    1. Have voltage in reasonable range (10-2000mV for pH 0-14)
-    2. Have stable readings (not wildly fluctuating)
-    3. Not be stuck at 0 or max value
     """
     try:
         # Check 1: Voltage in valid range
         if voltage_mv < 10.0 or voltage_mv > 2000.0:
-            logger.warning(f"pH sensor voltage out of range: {voltage_mv:.2f}mV")
+            # logger.warning(f"pH sensor voltage out of range: {voltage_mv:.2f}mV")
             return False
 
         # Check 2: Have enough samples
         if len(voltage_samples) < 5:
-            logger.warning(f"Not enough voltage samples: {len(voltage_samples)}")
             return False
 
         # Check 3: Check voltage stability (standard deviation)
         if len(voltage_samples) > 1:
             std_dev = statistics.stdev(voltage_samples[-20:])  # Check last 20 samples
-            # If voltage varies more than 200mV, sensor might be disconnected or unstable
             if std_dev > 200:
-                logger.warning(f"pH sensor voltage too unstable: std_dev={std_dev:.1f}mV")
                 return False
 
         # Check 4: Voltage not stuck at exactly 0
         if voltage_mv < 1.0:
-            logger.warning(f"pH sensor voltage near zero: {voltage_mv:.2f}mV")
             return False
 
         return True
@@ -81,11 +72,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
                 await store.set_many({
                     "pH": "ERR",
                     "status": "ADC_ERROR",
-                    "sensors_connected": {
-                        "ph": False,
-                        "ec": False,
-                        "do": False
-                    },
+                    "sensors_connected": {"ph": False, "ec": False, "do": False},
                     "data_source": "adc_error"
                 })
                 await asyncio.sleep(settings.TICK_INTERVAL_SEC)
@@ -97,12 +84,8 @@ async def _tick(store: JsonStore, service: CalibrationService):
             volt = counts_to_volt(ain0_avg)
             voltage_mv = volt * 1000
 
-            # ✅ Check if pH sensor is actually connected
+            # Check connections
             sensor_connected = _check_sensor_connected(voltage_mv, ain0_samples)
-
-            if not sensor_connected:
-                logger.warning(f"pH sensor disconnected or malfunctioning (voltage: {voltage_mv:.2f}mV)")
-
             data_source = "real_sensor" if sensor_connected else "sensor_disconnected"
 
             try:
@@ -117,7 +100,9 @@ async def _tick(store: JsonStore, service: CalibrationService):
                 "do": False
             }
 
-            # If sensor disconnected, set error state
+            # ---------------------------------------------------------
+            # 1. HANDLE SENSOR ERROR / DISCONNECTED
+            # ---------------------------------------------------------
             if not sensor_connected:
                 await store.set_many({
                     "pH": "ERR",
@@ -137,90 +122,79 @@ async def _tick(store: JsonStore, service: CalibrationService):
                 await asyncio.sleep(settings.TICK_INTERVAL_SEC)
                 continue
 
-            # ✅ Sensor is connected - proceed with normal operation
+            # ---------------------------------------------------------
+            # 2. HANDLE CALIBRATION MODE
+            # ---------------------------------------------------------
             if state.get("calibration_active", False):
-                # CALIBRATION MODE
                 idx = state.get("current_buffer_index", 0)
                 buffer_phs = state.get("bufferValue", [])
                 total_buffers = len(buffer_phs)
-                calibration_step = f"{idx + 1}/{total_buffers}" if idx < total_buffers else f"{total_buffers}/{total_buffers}"
+                calibration_step = f"{idx + 1}/{total_buffers}"
                 expected_buffer_ph = buffer_phs[idx] if idx < len(buffer_phs) else None
 
                 await store.set_many({
                     "pH": "CAL",
                     "voltage_mv": round(voltage_mv, 2),
                     "temp": str(round(temperature, 1)),
-                    "bat": "3.90",
                     "status": "CALIBRATING",
                     "calibration_step": calibration_step,
                     "expected_buffer_ph": expected_buffer_ph,
                     "data_source": data_source,
                     "ts": time.time(),
-                    "adc": {
-                        "ain0_samples": ain0_samples[-20:],
-                        "ain0_avg": int(round(ain0_avg)),
-                        "volt": round(volt, 6),
-                    },
                     "sensors_connected": sensors_connected
                 })
-            else:
-                # NORMAL MODE
-                coeffs = state.get("phCalCoeff", [])
-                is_calibrated = state.get("calibration_completed", False) and any(c != 0.0 for c in coeffs)
-                last_cal_time = state.get("last_calibration_timestamp", None)
+                await asyncio.sleep(settings.TICK_INTERVAL_SEC)
+                continue
 
-                if not is_calibrated:
-                    # NOT CALIBRATED
-                    await store.set_many({
-                        "pH": "NOT_CAL",
-                        "voltage_mv": round(voltage_mv, 2),
-                        "temp": str(round(temperature, 1)),
-                        "bat": "3.90",
-                        "status": "NOT_CALIBRATED",
-                        "data_source": data_source,
-                        "is_calibrated": False,
-                        "last_calibration_timestamp": last_cal_time,
-                        "ts": time.time(),
-                        "adc": {
-                            "ain0_samples": ain0_samples[-20:],
-                            "ain0_avg": int(round(ain0_avg)),
-                            "volt": round(volt, 6),
-                        },
-                        "sensors_connected": sensors_connected
-                    })
-                else:
-                    # CALIBRATED - Calculate pH
-                    ph_value = service.engine.voltage_to_ph(voltage_mv, coeffs)
+            # ---------------------------------------------------------
+            # 3. NORMAL OPERATION (RUN)
+            # ---------------------------------------------------------
+            coeffs = state.get("phCalCoeff", [])
+            is_calibrated = state.get("calibration_completed", False) and any(c != 0.0 for c in coeffs)
 
-                    await store.set_many({
-                        "pH": f"{ph_value:.2f}",
-                        "voltage_mv": round(voltage_mv, 2),
-                        "temp": str(round(temperature, 1)),
-                        "bat": "3.90",
-                        "status": "RUN",
-                        "data_source": data_source,
-                        "is_calibrated": True,
-                        "last_calibration_timestamp": last_cal_time,
-                        "ts": time.time(),
-                        "adc": {
-                            "ain0_samples": ain0_samples[-20:],
-                            "ain0_avg": int(round(ain0_avg)),
-                            "volt": round(volt, 6),
-                        },
-                        "sensors_connected": sensors_connected
-                    })
+            ph_value = 0.0
+            ph_display = "NOT_CAL"
+            status = "NOT_CALIBRATED"
 
-                    # Check alert thresholds
-                    try:
-                        db = await db_instance.get_connection()
-                        alert_service = AlertService(db)
+            if is_calibrated:
+                ph_value = service.engine.voltage_to_ph(voltage_mv, coeffs)
+                ph_display = f"{ph_value:.2f}"
+                status = "RUN"
 
-                        await alert_service.check_thresholds('ph', ph_value, temperature)
-                        await alert_service.check_thresholds('temperature', temperature, temperature)
+            await store.set_many({
+                "pH": ph_display,
+                "voltage_mv": round(voltage_mv, 2),
+                "temp": str(round(temperature, 1)),
+                "status": status,
+                "data_source": data_source,
+                "is_calibrated": is_calibrated,
+                "last_calibration_timestamp": state.get("last_calibration_timestamp"),
+                "ts": time.time(),
+                "adc": {
+                    "ain0_samples": ain0_samples[-20:],
+                    "ain0_avg": int(round(ain0_avg)),
+                    "volt": round(volt, 6),
+                },
+                "sensors_connected": sensors_connected
+            })
 
-                        await db.close()
-                    except Exception as e:
-                        logger.error(f"Error checking alert thresholds: {e}")
+            # ---------------------------------------------------------
+            # 4. CHECK ALERTS (Moved outside to allow Temp alerts always)
+            # ---------------------------------------------------------
+            try:
+                db = await db_instance.get_connection()
+                alert_service = AlertService(db)
+
+                # Check Temperature (Always)
+                await alert_service.check_thresholds('temperature', temperature, temperature)
+
+                # Check pH (Only if calibrated)
+                if is_calibrated:
+                    await alert_service.check_thresholds('ph', ph_value, temperature)
+
+                await db.close()
+            except Exception as e:
+                logger.error(f"Error checking alert thresholds: {e}")
 
         except Exception as e:
             logger.error(f"Error in background tick: {e}", exc_info=True)
