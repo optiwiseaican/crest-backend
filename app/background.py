@@ -15,6 +15,14 @@ class _BgHandle:
         self.task = task
 
 
+# Global connection state persistence
+_sensor_connection_state = {
+    "is_connected": True,  # Start optimistic (assume connected)
+    "consecutive_failures": 0,
+    "last_good_reading": None,
+}
+
+
 def _read_temperature() -> float:
     """Read temperature from A3 sensor"""
     try:
@@ -33,28 +41,58 @@ def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
     """
     Check if pH sensor is actually connected and responding.
 
-    Simplified checks as EMA filtering in real_adc provides stability.
+    Uses connection state persistence to avoid flapping between
+    connected/disconnected on single bad readings.
+
+    Strategy:
+    - Require 3 consecutive failures before marking as disconnected
+    - Accept wide voltage range (0-4096mV for gain=1, ±4.096V)
+    - Once connected, stay connected unless persistent failures
     """
+    global _sensor_connection_state
+
     try:
-        # Check 1: Voltage in valid range
-        if voltage_mv < 10.0 or voltage_mv > 2000.0:
+        # Check 1: ADC gave us data
+        if voltage_samples is None or len(voltage_samples) < 3:
+            _sensor_connection_state["consecutive_failures"] += 1
+            logger.debug(f"Sensor check: Not enough samples ({len(voltage_samples) if voltage_samples else 0})")
+        # Check 2: Voltage in valid ADC range (0-4096mV for gain=1, ±4.096V)
+        # ✅ FIXED: Expanded from 10-2000mV to 0-4100mV (your voltage is 2611.8mV)
+        elif voltage_mv < 0.0 or voltage_mv > 4100.0:
+            _sensor_connection_state["consecutive_failures"] += 1
+            logger.debug(f"Sensor check: Voltage out of ADC range: {voltage_mv:.2f}mV")
+        # Check 3: Voltage not stuck at exactly 0 (likely disconnected)
+        elif voltage_mv < 0.5:
+            _sensor_connection_state["consecutive_failures"] += 1
+            logger.debug(f"Sensor check: Voltage too low: {voltage_mv:.2f}mV")
+        else:
+            # ✅ All checks passed - sensor is working
+            _sensor_connection_state["consecutive_failures"] = 0
+            _sensor_connection_state["last_good_reading"] = voltage_mv
+            _sensor_connection_state["is_connected"] = True
+            return True
+
+        # ⚠️ Check failed - but don't immediately disconnect
+        # Require 3 consecutive failures before marking disconnected
+        if _sensor_connection_state["consecutive_failures"] >= 3:
+            if _sensor_connection_state["is_connected"]:
+                logger.warning(
+                    f"Sensor marked disconnected after 3 failures. Last good: {_sensor_connection_state['last_good_reading']:.2f}mV, Current: {voltage_mv:.2f}mV")
+            _sensor_connection_state["is_connected"] = False
             return False
-
-        # Check 2: Have enough samples
-        if len(voltage_samples) < 3:
-            return False
-
-        # Check 3: Voltage not stuck at exactly 0
-        if voltage_mv < 1.0:
-            return False
-
-        # ✅ Removed std_dev check as EMA filtering provides inherent stability
-
-        return True
+        else:
+            # Still within tolerance - keep previous state
+            logger.debug(
+                f"Sensor check failed ({_sensor_connection_state['consecutive_failures']}/3), maintaining connected state")
+            return _sensor_connection_state["is_connected"]
 
     except Exception as e:
         logger.error(f"Error checking sensor connection: {e}")
-        return False
+        _sensor_connection_state["consecutive_failures"] += 1
+        if _sensor_connection_state["consecutive_failures"] >= 3:
+            _sensor_connection_state["is_connected"] = False
+            return False
+        return _sensor_connection_state["is_connected"]
 
 
 async def _tick(store: JsonStore, service: CalibrationService):
@@ -81,7 +119,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
             volt = counts_to_volt(ain0_avg)
             voltage_mv = volt * 1000
 
-            # Check connections
+            # Check connections with new persistence logic
             sensor_connected = _check_sensor_connected(voltage_mv, ain0_samples)
             data_source = "real_sensor" if sensor_connected else "sensor_disconnected"
 
