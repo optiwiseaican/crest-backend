@@ -1,6 +1,6 @@
 {
   "device": "EPT2006",
-  "status": "SENSOR_ERROR",
+  "status": "ADC_ERROR",
   "pH": "ERR",
   "temp": "108.8",
   "bat": "3.90",
@@ -100,7 +100,7 @@
   "voltage_mv": 1191.57,
   "calibration_step": "5/5",
   "expected_buffer_ph": null,
-  "data_source": "sensor_disconnected",
+  "data_source": "adc_error",
   "is_calibrated": true,
   "last_calibration_timestamp": "2025-11-27T11:26:50.733863",
   "calibration_started_at": 1761891405.854375,

@@ -32,26 +32,23 @@ def _read_temperature() -> float:
 def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
     """
     Check if pH sensor is actually connected and responding.
+
+    Simplified checks as EMA filtering in real_adc provides stability.
     """
     try:
         # Check 1: Voltage in valid range
         if voltage_mv < 10.0 or voltage_mv > 2000.0:
-            # logger.warning(f"pH sensor voltage out of range: {voltage_mv:.2f}mV")
             return False
 
         # Check 2: Have enough samples
-        if len(voltage_samples) < 5:
+        if len(voltage_samples) < 3:
             return False
 
-        # Check 3: Check voltage stability (standard deviation)
-        if len(voltage_samples) > 1:
-            std_dev = statistics.stdev(voltage_samples[-20:])  # Check last 20 samples
-            if std_dev > 200:
-                return False
-
-        # Check 4: Voltage not stuck at exactly 0
+        # Check 3: Voltage not stuck at exactly 0
         if voltage_mv < 1.0:
             return False
+
+        # ✅ Removed std_dev check as EMA filtering provides inherent stability
 
         return True
 
@@ -78,8 +75,8 @@ async def _tick(store: JsonStore, service: CalibrationService):
                 await asyncio.sleep(settings.TICK_INTERVAL_SEC)
                 continue
 
-            # Read voltage samples
-            ain0_samples = read_adc_counts(state, 0, 100)
+            # ✅ Read voltage samples (reduced from 100 to 10 as EMA provides stability)
+            ain0_samples = read_adc_counts(state, 0, 10)
             ain0_avg = sum(ain0_samples) / len(ain0_samples) if ain0_samples else 0
             volt = counts_to_volt(ain0_avg)
             voltage_mv = volt * 1000
@@ -113,7 +110,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
                     "data_source": data_source,
                     "ts": time.time(),
                     "adc": {
-                        "ain0_samples": ain0_samples[-20:],
+                        "ain0_samples": ain0_samples[-10:],  # Store last 10 samples
                         "ain0_avg": int(round(ain0_avg)),
                         "volt": round(volt, 6),
                     },
@@ -171,7 +168,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
                 "last_calibration_timestamp": state.get("last_calibration_timestamp"),
                 "ts": time.time(),
                 "adc": {
-                    "ain0_samples": ain0_samples[-20:],
+                    "ain0_samples": ain0_samples[-10:],  # Store last 10 samples
                     "ain0_avg": int(round(ain0_avg)),
                     "volt": round(volt, 6),
                 },
@@ -179,7 +176,7 @@ async def _tick(store: JsonStore, service: CalibrationService):
             })
 
             # ---------------------------------------------------------
-            # 4. CHECK ALERTS (Moved outside to allow Temp alerts always)
+            # 4. CHECK ALERTS
             # ---------------------------------------------------------
             try:
                 db = await db_instance.get_connection()

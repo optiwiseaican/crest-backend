@@ -3,6 +3,12 @@ Real ADS1115 ADC Interface for pH Sensor and Temperature.
 - A2: pH probe amplifier
 - A3: Temperature sensor
 
+Updated with phlive.py stable reading logic:
+- EMA filtering (alpha=0.1)
+- data_rate=16 for stable conversion
+- 10 samples with 5ms delay between each
+- Gain=1 (±4.096V)
+
 This module is OS-aware:
 - On Raspberry Pi/Linux with I²C available, it uses the real ADS1115.
 - On other platforms (e.g., macOS), it loads without importing Pi-only libs
@@ -57,6 +63,10 @@ class RealADCReader:
         self.ph_channel = None   # A2 for pH probe
         self.temp_channel = None # A3 for temperature
 
+        # EMA filter state (matches phlive.py)
+        self._ema_ph_voltage = None
+        self._ema_alpha = 0.1  # Smoothing coefficient (0.1 = stable)
+
         if not REAL_ADC_AVAILABLE:
             logger.warning("ADS1115 hardware not available on this platform.")
             return
@@ -66,8 +76,10 @@ class RealADCReader:
             i2c = _busio.I2C(_board.SCL, _board.SDA)
             # ADS1115 default address 0x48
             self.adc = _ADS.ADS1115(i2c)
-            # Gain = 1 => ±4.096 V
-            self.adc.gain = 1
+
+            # ✅ Set gain and data_rate like phlive.py
+            self.adc.gain = 1          # ±4.096V range
+            self.adc.data_rate = 16    # Stable conversion rate
 
             # Use official constants if present
             ch_p2 = getattr(_ADS, "P2", 2)
@@ -77,7 +89,7 @@ class RealADCReader:
             self.temp_channel = _AnalogIn(self.adc, ch_p3) # A3
 
             self._initialized = True
-            logger.info("✅ ADS1115 initialized (pH=A2, Temp=A3)")
+            logger.info("✅ ADS1115 initialized (pH=A2, Temp=A3, gain=1, data_rate=16)")
         except Exception as e:
             logger.error("❌ Failed to initialize ADS1115: %s", e)
             self._initialized = False
@@ -86,10 +98,34 @@ class RealADCReader:
         return bool(self._initialized)
 
     def read_ph_voltage_mv(self) -> Optional[float]:
+        """
+        Read pH voltage with phlive.py stable logic:
+        1. Short-term averaging: 10 samples with 5ms delay
+        2. EMA smoothing with alpha=0.1
+        """
         if not (self._initialized and self.ph_channel):
             return None
         try:
-            return float(self.ph_channel.voltage) * 1000.0
+            import time
+
+            # ✅ Short-term averaging: 10 samples with 5ms delay (like phlive.py)
+            SAMPLES = 10
+            total = 0.0
+            for _ in range(SAMPLES):
+                total += self.ph_channel.voltage
+                time.sleep(0.005)  # 5ms delay between samples
+
+            avg_voltage = (total / SAMPLES) * 1000.0  # Convert to mV
+
+            # ✅ EMA smoothing (like phlive.py)
+            if self._ema_ph_voltage is None:
+                self._ema_ph_voltage = avg_voltage
+            else:
+                self._ema_ph_voltage = (self._ema_alpha * avg_voltage +
+                                       (1 - self._ema_alpha) * self._ema_ph_voltage)
+
+            return self._ema_ph_voltage
+
         except Exception as e:
             logger.error("Error reading pH voltage: %s", e)
             return None
@@ -112,7 +148,8 @@ class RealADCReader:
     def read_voltage_mv(self) -> Optional[float]:
         return self.read_ph_voltage_mv()
 
-    def read_voltage_samples(self, n_samples: int = 100) -> List[float]:
+    def read_voltage_samples(self, n_samples: int = 10) -> List[float]:
+        """Read multiple samples (reduced from 100 to 10 for speed)"""
         out: List[float] = []
         for _ in range(n_samples):
             v = self.read_ph_voltage_mv()
@@ -120,15 +157,15 @@ class RealADCReader:
                 out.append(v)
         return out
 
-    def read_averaged_voltage_mv(self, n_samples: int = 100) -> Optional[float]:
+    def read_averaged_voltage_mv(self, n_samples: int = 10) -> Optional[float]:
+        """
+        Read averaged voltage (simplified, no trimming needed due to EMA)
+        Note: n_samples reduced from 100 to 10 as EMA provides stability
+        """
         samples = self.read_voltage_samples(n_samples)
         if not samples:
             return None
-        samples.sort()
-        trim = len(samples) // 10
-        if trim:
-            samples = samples[trim:-trim]
-        return sum(samples) / len(samples) if samples else None
+        return sum(samples) / len(samples)
 
     def get_sensor_status(self) -> Dict[str, bool]:
         status = {
