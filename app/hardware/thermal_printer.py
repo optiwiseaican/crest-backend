@@ -30,6 +30,41 @@ class ThermalPrinter:
         self.port = port
         self._connect()
 
+    # Add these methods to your ThermalPrinter class
+    # Location: /backend/app/hardware/thermal_printer.py
+
+    def print_bold(self):
+        """Enable bold text"""
+        if self.printer:
+            self.printer.write(b'\x1B\x45\x01')  # ESC E 1
+
+    def print_normal(self):
+        """Disable bold text"""
+        if self.printer:
+            self.printer.write(b'\x1B\x45\x00')  # ESC E 0
+
+    def print_center(self, text: str):
+        """Print centered text"""
+        if self.printer:
+            self.printer.write(b'\x1B\x61\x01')  # ESC a 1 (center)
+            self.print_text(text)
+            self.printer.write(b'\x1B\x61\x00')  # ESC a 0 (left)
+
+    def print_line(self):
+        """Print separator line"""
+        self.print_text("--------------------------------")
+
+    def print_text(self, text: str):
+        """Print text line"""
+        if self.printer:
+            self.printer.write(f"{text}\n".encode('utf-8'))
+
+    def feed_lines(self, lines: int = 1):
+        """Feed paper by lines"""
+        if self.printer:
+            for _ in range(lines):
+                self.printer.write(b'\n')
+
     def _connect(self):
         """Auto-detect and connect to printer"""
         ports_to_try = [self.port] if self.port else self.POSSIBLE_PORTS
