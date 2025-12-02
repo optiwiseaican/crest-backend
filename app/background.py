@@ -23,19 +23,32 @@ _sensor_connection_state = {
 }
 
 
+# /backend/app/background.py - UPDATE TEMPERATURE READING
 def _read_temperature() -> float:
-    """Read temperature from A3 sensor"""
+    """Read temperature from MAX31865 RTD sensor (fallback to A3 LM35)"""
+    from .domain.max31865_reader import get_max31865  # ✅ NEW IMPORT
+
     try:
+        # ✅ TRY MAX31865 FIRST (PT100 RTD)
+        max31865 = get_max31865(rtd_type="PT100", wires=2)
+        if max31865.is_available():
+            temp_c = max31865.read_temperature()
+            if temp_c is not None:
+                logger.debug(f"MAX31865 temperature: {temp_c:.3f}°C")
+                return temp_c
+
+        # FALLBACK TO A3 LM35 SENSOR
         adc = get_real_adc()
         if adc.is_available():
             temp_c = adc.read_temperature_celsius()
             if temp_c is not None:
+                logger.debug(f"LM35 temperature: {temp_c:.1f}°C")
                 return temp_c
+
     except Exception as e:
         logger.error(f"Error reading temperature: {e}")
 
     raise RuntimeError("Failed to read temperature sensor")
-
 
 def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
     """
