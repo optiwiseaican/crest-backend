@@ -14,6 +14,7 @@ from typing import List, Optional
 from datetime import datetime
 from ...hardware.thermal_printer import ThermalPrinter
 
+router = APIRouter()
 
 class CalibrationPoint(BaseModel):
     step: int
@@ -31,70 +32,7 @@ class PrintCalibrationRequest(BaseModel):
     points: List[CalibrationPoint]
 
 
-router = APIRouter()
 
-@router.post("/print")
-async def print_calibration(request: PrintCalibrationRequest):
-    """Print calibration history to thermal printer"""
-
-    printer = ThermalPrinter()
-
-    if not printer.is_available():
-        return {
-            "printed": False,
-            "message": "Printer not available"
-        }
-
-    try:
-        # Format calibration data for printing
-        printer.print_bold()
-        printer.print_center("CALIBRATION REPORT")
-        printer.print_normal()
-        printer.print_line()
-
-        # Header info
-        printer.print_text(f"Device: {request.device_id}")
-        printer.print_text(f"Mode: {request.mode.replace('_', '-').upper()}")
-        printer.print_text(f"Date: {request.timestamp[:16]}")
-        printer.print_text(f"Temperature: {request.temperature:.1f}°C")
-        printer.print_text(f"Slope: {request.slope_average:.1f}%")
-
-        # Slope status
-        if 90 <= request.slope_average <= 110:
-            status = "Excellent"
-        elif request.slope_average < 90:
-            status = "Below Standard"
-        else:
-            status = "Above Standard"
-        printer.print_text(f"Status: {status}")
-
-        printer.print_line()
-
-        # Calibration points
-        printer.print_bold()
-        printer.print_text("CALIBRATION POINTS:")
-        printer.print_normal()
-
-        for point in request.points:
-            printer.print_text(f"\nStep {point.step + 1}: {point.buffer_name}")
-            printer.print_text(f"  Voltage: {point.captured_voltage:.2f} mV")
-            printer.print_text(f"  Time: {point.datetime[11:19]}")
-
-        printer.print_line()
-        printer.print_center("Thank you!")
-        printer.feed_lines(3)
-
-        return {
-            "printed": True,
-            "message": "Calibration printed successfully"
-        }
-
-    except Exception as e:
-        print(f"Error printing calibration: {e}")
-        return {
-            "printed": False,
-            "message": f"Print error: {str(e)}"
-        }
 
 class StartCalibrationRequest(BaseModel):
     mode: str = Field(..., description="Calibration mode: '3_point' or '5_point'")
@@ -263,5 +201,67 @@ def get_router(service: CalibrationService, get_current_user_dependency=None):
             "buffer_values_5pt": buf_5,  # ✅ NOW RETURNING THIS
         }
 
+    @router.post("/print")
+    async def print_calibration(request: PrintCalibrationRequest):
+        """Print calibration history to thermal printer"""
+
+        printer = ThermalPrinter()
+
+        if not printer.is_available():
+            return {
+                "printed": False,
+                "message": "Printer not available"
+            }
+
+        try:
+            # Format calibration data for printing
+            printer.print_bold()
+            printer.print_center("CALIBRATION REPORT")
+            printer.print_normal()
+            printer.print_line()
+
+            # Header info
+            printer.print_text(f"Device: {request.device_id}")
+            printer.print_text(f"Mode: {request.mode.replace('_', '-').upper()}")
+            printer.print_text(f"Date: {request.timestamp[:16]}")
+            printer.print_text(f"Temperature: {request.temperature:.1f}°C")
+            printer.print_text(f"Slope: {request.slope_average:.1f}%")
+
+            # Slope status
+            if 90 <= request.slope_average <= 110:
+                status = "Excellent"
+            elif request.slope_average < 90:
+                status = "Below Standard"
+            else:
+                status = "Above Standard"
+            printer.print_text(f"Status: {status}")
+
+            printer.print_line()
+
+            # Calibration points
+            printer.print_bold()
+            printer.print_text("CALIBRATION POINTS:")
+            printer.print_normal()
+
+            for point in request.points:
+                printer.print_text(f"\nStep {point.step + 1}: {point.buffer_name}")
+                printer.print_text(f"  Voltage: {point.captured_voltage:.2f} mV")
+                printer.print_text(f"  Time: {point.datetime[11:19]}")
+
+            printer.print_line()
+            printer.print_center("Thank you!")
+            printer.feed_lines(3)
+
+            return {
+                "printed": True,
+                "message": "Calibration printed successfully"
+            }
+
+        except Exception as e:
+            print(f"Error printing calibration: {e}")
+            return {
+                "printed": False,
+                "message": f"Print error: {str(e)}"
+            }
 
     return router
