@@ -24,31 +24,41 @@ _sensor_connection_state = {
 
 
 # /backend/app/background.py - UPDATE TEMPERATURE READING
+# /backend/app/background.py - REPLACE _read_temperature() function
+
 def _read_temperature() -> float:
     """Read temperature from MAX31865 RTD sensor (fallback to A3 LM35)"""
-    from .domain.max31865_reader import get_max31865  # ✅ NEW IMPORT
-
     try:
         # ✅ TRY MAX31865 FIRST (PT100 RTD)
+        from .domain.max31865_reader import get_max31865
+
         max31865 = get_max31865(rtd_type="PT100", wires=2)
         if max31865.is_available():
             temp_c = max31865.read_temperature()
-            if temp_c is not None:
-                logger.debug(f"MAX31865 temperature: {temp_c:.3f}°C")
+            if temp_c is not None and 0 < temp_c < 100:  # Sanity check
+                logger.info(f"✅ MAX31865 temperature: {temp_c:.3f}°C")  # ✅ Changed to INFO
                 return temp_c
+            else:
+                logger.warning(f"⚠️ MAX31865 returned invalid temp: {temp_c}")
+        else:
+            logger.warning("⚠️ MAX31865 not available, trying LM35...")
 
-        # FALLBACK TO A3 LM35 SENSOR
+    except Exception as e:
+        logger.error(f"❌ Error reading MAX31865: {e}")
+
+    # FALLBACK TO A3 LM35 SENSOR
+    try:
         adc = get_real_adc()
         if adc.is_available():
             temp_c = adc.read_temperature_celsius()
             if temp_c is not None:
-                logger.debug(f"LM35 temperature: {temp_c:.1f}°C")
+                logger.info(f"🔄 LM35 temperature: {temp_c:.1f}°C")
                 return temp_c
-
     except Exception as e:
-        logger.error(f"Error reading temperature: {e}")
+        logger.error(f"Error reading LM35: {e}")
 
-    raise RuntimeError("Failed to read temperature sensor")
+    raise RuntimeError("Failed to read any temperature sensor")
+
 
 def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
     """
