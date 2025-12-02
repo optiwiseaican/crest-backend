@@ -72,11 +72,13 @@ def get_router(get_current_user_dependency) -> APIRouter:
             if printer.is_available():
                 printed = printer.print_ph_log_receipt(
                     timestamp=datetime.now(),
+                    log_id=temp_id,
                     project_name=request.field1 or "Lab Measurement",
                     sensor_name="PH",
                     ph_value=request.ph,
                     temperature=request.temperature,
                     user_name=user_name,
+
                 )
             else:
                 logger.warning("Printer not available - log saved but not printed")

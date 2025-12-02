@@ -145,6 +145,7 @@ class ThermalPrinter:
             self,
             timestamp: datetime.datetime,
             project_name: str,
+            log_id: int,
             sensor_name: str,
             ph_value: float,
             temperature: float,
@@ -170,9 +171,11 @@ class ThermalPrinter:
         try:
             # Format timestamp exactly as in image: 26-11-25  12.55.23
             timestamp_str = timestamp.strftime("%d-%m-%y  %H.%M.%S")
+            formatted_log_id = f"ID-{str(log_id).zfill(3)}"  # ✅ NEW
 
             # Build receipt content
             lines = [
+                f"Log ID: {formatted_log_id}",
                 f"Timestamp : {timestamp_str}",
                 f"project name : {project_name}",
                 f"Sensor name  : {sensor_name}",
