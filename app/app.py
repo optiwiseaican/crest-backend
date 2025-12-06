@@ -72,7 +72,7 @@ def create_app() -> FastAPI:
         printer = get_printer()
         if printer.is_available():
             print("✅ Thermal printer initialized")
-            printer.print_test_receipt()
+            # printer.print_test_receipt()
         else:
             print("⚠️ Thermal printer not found (logs will still save)")
 
