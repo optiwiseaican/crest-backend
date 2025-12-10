@@ -141,6 +141,8 @@ class ThermalPrinter:
         for _ in range(lines):
             self._write(b'\n')
 
+    # In thermal_printer.py, update print_ph_log_receipt:
+
     def print_ph_log_receipt(
             self,
             timestamp: datetime.datetime,
@@ -151,53 +153,32 @@ class ThermalPrinter:
             temperature: float,
             user_name: str,
     ) -> bool:
-        """
-        Print pH log receipt in exact format from image:
-
-        Timestamp : 26-11-25  12.55.23
-        project name : water PH
-        Sensor name  : PH
-        value : 6.00 PH
-
-        Temperature : 31°C
-         user :  Rahul
-
-             Powered by : NxGen pHp DT +
-        """
+        """Print pH log receipt"""
         if not self.is_available():
             logger.error("Cannot print: Printer not available")
             return False
 
         try:
-            # Format timestamp exactly as in image: 26-11-25  12.55.23
             timestamp_str = timestamp.strftime("%d-%m-%y  %H.%M.%S")
-            formatted_log_id = f"ID-{str(log_id).zfill(3)}"  # ✅ NEW
+            formatted_log_id = f"ID-{str(log_id).zfill(4)}"  # ID-0001 format
 
-            # Build receipt content
             lines = [
-                f"Log ID: {formatted_log_id}",
-                f"Timestamp : {timestamp_str}",
-                f"project name : {project_name}",
-                f"Sensor name  : {sensor_name}",
-                f"value : {ph_value:.2f} PH",
-                "",  # Empty line
-                f"Temperature : {temperature:.0f}°C",
-                f" user :  {user_name}",
-                "",  # Empty line
-                "     Powered by : NxGen pHp DT +",
+                f"Log ID      : {formatted_log_id}",
+                f"Timestamp   : {timestamp_str}",
+                f"Project     : {project_name}",
+                f"Sensor      : {sensor_name}",
+                f"pH Value    : {ph_value:.2f} pH",
+                "",
+                f"Temperature : {temperature:.1f}°C",
+                f"User        : {user_name}",
+                "",
+                "    Powered by: NxGen pHp DT+",
             ]
 
-            # Print separator
             self._write("================================\n")
-
-            # Print each line
             for line in lines:
                 self._write(line + "\n")
-
-            # Print separator
             self._write("================================\n")
-
-            # Feed paper
             self._feed_lines(3)
 
             logger.info(f"✅ Printed receipt: pH={ph_value:.2f}")

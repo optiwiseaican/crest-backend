@@ -4,12 +4,14 @@ from datetime import datetime
 import aiosqlite
 import csv
 import io
+import logging
 
 from ...infrastructure.database import get_db
-from ...services.audit_service import AuditService, logger
-
-from datetime import datetime
+from ...services.audit_service import AuditService
 from ...hardware.thermal_printer import get_printer
+
+logger = logging.getLogger(__name__)
+
 
 class CreateLogRequest(BaseModel):
     ph: float
@@ -38,7 +40,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
         try:
             # 1. Create log entry in database
             date_time = datetime.now().isoformat()
-            user_name = current_user.get("username", "Unknown")
+            user_name = current_user.get("full_name") or current_user.get("username", "Unknown")
 
             cursor = await db.execute("""
                 INSERT INTO temporary_logs (user_id, user_name, date_time, ph, temperature,
@@ -70,18 +72,22 @@ def get_router(get_current_user_dependency) -> APIRouter:
             printed = False
 
             if printer.is_available():
-                printed = printer.print_ph_log_receipt(
-                    timestamp=datetime.now(),
-                    log_id=temp_id,
-                    project_name=request.field1 or "Lab Measurement",
-                    sensor_name="PH",
-                    ph_value=request.ph,
-                    temperature=request.temperature,
-                    user_name=user_name,
-
-                )
+                try:
+                    printed = printer.print_ph_log_receipt(
+                        timestamp=datetime.now(),
+                        project_name=request.field1 or "Lab Measurement",
+                        log_id=temp_id,
+                        sensor_name="pH Sensor",
+                        ph_value=request.ph,
+                        temperature=request.temperature,
+                        user_name=user_name,
+                    )
+                    logger.info(f"✅ Receipt printed for log ID {temp_id}")
+                except Exception as print_error:
+                    logger.error(f"❌ Print failed: {print_error}")
+                    printed = False
             else:
-                logger.warning("Printer not available - log saved but not printed")
+                logger.warning("⚠️ Printer not available - log saved but not printed")
 
             # 3. Audit log
             await AuditService.log_action(
@@ -95,7 +101,8 @@ def get_router(get_current_user_dependency) -> APIRouter:
             )
 
             return {
-                "message": "Log created and printed" if printed else "Log created (print failed)",
+                "success": True,
+                "message": "Log created and printed successfully" if printed else "Log created (printer unavailable)",
                 "log": {
                     "id": temp_id,
                     "user_id": current_user["id"],
@@ -114,7 +121,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             }
 
         except Exception as e:
-            logger.error(f"Error in create_log_and_print: {e}")
+            logger.error(f"❌ Error in create_log_and_print: {e}", exc_info=True)
             await AuditService.log_action(
                 db=db,
                 user_id=current_user["id"],
@@ -134,9 +141,10 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Create a log entry without printing"""
         try:
             date_time = datetime.now().isoformat()
-            user_name = current_user.get("username", "")  # ✅ Get username from current user
+            user_name = current_user.get("full_name") or current_user.get("username", "Unknown")
 
             cursor = await db.execute("""
                 INSERT INTO temporary_logs (user_id, user_name, date_time, ph, temperature,
@@ -174,11 +182,12 @@ def get_router(get_current_user_dependency) -> APIRouter:
             )
 
             return {
+                "success": True,
                 "message": "Log created successfully",
                 "log": {
                     "id": temp_id,
                     "user_id": current_user["id"],
-                    "user_name": user_name,  # ✅ Include user_name in response
+                    "user_name": user_name,
                     "date_time": date_time,
                     "ph": request.ph,
                     "temperature": request.temperature,
@@ -192,6 +201,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             }
 
         except Exception as e:
+            logger.error(f"❌ Error in create_log: {e}", exc_info=True)
             await AuditService.log_action(
                 db=db,
                 user_id=current_user["id"],
@@ -212,6 +222,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Get temporary logs (with role-based filtering)"""
         user_filter = ""
         params = []
 
@@ -238,7 +249,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             logs.append({
                 "id": row[0],
                 "user_id": row[1],
-                "user_name": row[2],  # ✅ Include user_name
+                "user_name": row[2],
                 "date_time": row[3],
                 "ph": row[4],
                 "temperature": row[5],
@@ -250,7 +261,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 "mode": row[11]
             })
 
-        return {"logs": logs}
+        return {"logs": logs, "count": len(logs)}
 
     @router.get("/all")
     async def get_all_logs(
@@ -259,6 +270,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Get all logs (with role-based filtering)"""
         user_filter = ""
         params = []
 
@@ -285,7 +297,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             logs.append({
                 "id": row[0],
                 "user_id": row[1],
-                "user_name": row[2],  # ✅ Include user_name
+                "user_name": row[2],
                 "date_time": row[3],
                 "ph": row[4],
                 "temperature": row[5],
@@ -297,7 +309,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 "mode": row[11]
             })
 
-        return {"logs": logs}
+        return {"logs": logs, "count": len(logs)}
 
     @router.get("/date-range")
     async def get_logs_by_date_range(
@@ -307,7 +319,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        """Get logs within a specific date range from all_logs table."""
+        """Get logs within a specific date range from all_logs table"""
         try:
             start_datetime = datetime.fromisoformat(start_date).replace(hour=0, minute=0, second=0)
             end_datetime = datetime.fromisoformat(end_date).replace(hour=23, minute=59, second=59)
@@ -339,7 +351,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 logs.append({
                     "id": row[0],
                     "user_id": row[1],
-                    "user_name": row[2],  # ✅ Include user_name
+                    "user_name": row[2],
                     "date_time": row[3],
                     "ph": row[4],
                     "temperature": row[5],
@@ -373,6 +385,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 detail=f"Invalid date format. Use ISO format (YYYY-MM-DD): {str(e)}"
             )
         except Exception as e:
+            logger.error(f"❌ Error in date range query: {e}", exc_info=True)
             await AuditService.log_action(
                 db=db,
                 user_id=current_user["id"],
@@ -391,6 +404,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Clear temporary logs (with role-based filtering)"""
         try:
             user_filter = ""
             params = []
@@ -417,9 +431,10 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 status="success"
             )
 
-            return {"message": f"Cleared {count} temporary logs", "count": count}
+            return {"success": True, "message": f"Cleared {count} temporary logs", "count": count}
 
         except Exception as e:
+            logger.error(f"❌ Error clearing logs: {e}", exc_info=True)
             await AuditService.log_action(
                 db=db,
                 user_id=current_user["id"],
@@ -439,6 +454,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Export logs to CSV format"""
         try:
             table = "temporary_logs" if temporary else "all_logs"
             user_filter = ""
@@ -464,7 +480,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             writer = csv.writer(output)
             writer.writerow(
                 ['Date Time', 'pH', 'Temperature', 'Field 1', 'Field 2', 'Field 3',
-                 'Custom Field 1', 'Custom Field 2', 'Mode', 'User']  # ✅ Include User column
+                 'Custom Field 1', 'Custom Field 2', 'Mode', 'User']
             )
             for row in rows:
                 writer.writerow(row)
@@ -484,6 +500,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             return {"csv": csv_content, "count": len(rows)}
 
         except Exception as e:
+            logger.error(f"❌ Error exporting logs: {e}", exc_info=True)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Failed to export logs: {str(e)}"
@@ -494,6 +511,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Get log statistics"""
         user_filter = ""
         params = []
 
@@ -516,6 +534,10 @@ def get_router(get_current_user_dependency) -> APIRouter:
         avg_row = await cursor.fetchone()
         avg_ph = round(avg_row[0], 2) if avg_row and avg_row[0] else 0.0
 
-        return {"temporary_logs": temp_count, "total_logs": all_count, "average_ph": avg_ph}
+        return {
+            "temporary_logs": temp_count,
+            "total_logs": all_count,
+            "average_ph": avg_ph
+        }
 
     return router
