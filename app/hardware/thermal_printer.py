@@ -143,89 +143,81 @@ class ThermalPrinter:
 
     # In thermal_printer.py, update print_ph_log_receipt:
 
-    def print_ph_log_receipt(self, log_data: dict) -> bool:
-        """Print a receipt for pH log entry"""
-        if not self.printer:
-            logger.error("Printer not initialized")
+    def print_ph_log_receipt(
+            self,
+            timestamp: datetime,
+            project_name: str,
+            log_id: int,
+            sensor_name: str,
+            ph_value: float,
+            temperature: float,
+            user_name: str,
+    ) -> bool:
+        """Print pH log receipt"""
+        if not self.is_available():
+            logger.error("❌ Cannot print: Printer not available")
             return False
 
         try:
-            logger.info(f"🖨️ Starting print for log: {log_data.get('id', 'N/A')}")
+            logger.info(f"🖨️ Starting print for log ID: {log_id}")
 
-            # Separator
-            self.printer.write(b"=" * 32 + b"\n")
+            # Format data
+            timestamp_str = timestamp.strftime("%d-%m-%y  %H.%M.%S")
+            formatted_log_id = f"ID-{str(log_id).zfill(4)}"
 
-            # Log ID
-            log_id = log_data.get("id", "N/A")
-            line = f"Log ID      : {log_id}\n".encode('utf-8')
-            logger.info(f"Writing: {line}")
-            self.printer.write(line)
+            # ESC/POS Commands
+            ESC = b'\x1b'
+            INIT = ESC + b'\x40'  # Initialize printer
+            ALIGN_CENTER = ESC + b'\x61\x01'
+            ALIGN_LEFT = ESC + b'\x61\x00'
+            BOLD_ON = ESC + b'\x45\x01'
+            BOLD_OFF = ESC + b'\x45\x00'
+            CUT = b'\x1d\x56\x00'  # Cut paper
 
-            # Timestamp
-            timestamp = log_data.get("timestamp", "")
-            if timestamp:
-                try:
-                    dt = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
-                    formatted_time = dt.strftime("%d-%m-%y  %H.%M.%S")
-                    line = f"Timestamp   : {formatted_time}\n".encode('utf-8')
-                    logger.info(f"Writing: {line}")
-                    self.printer.write(line)
-                except Exception as e:
-                    logger.error(f"Timestamp format error: {e}")
+            # Initialize printer
+            self.printer.write(INIT)
+            logger.debug("✅ Printer initialized")
 
-            # Project name
-            project = log_data.get("project_name", "N/A")
-            line = f"Project     : {project}\n".encode('utf-8')
-            logger.info(f"Writing: {line}")
-            self.printer.write(line)
+            # Build receipt
+            lines = [
+                ("=" * 32).encode('utf-8'),
+                f"Log ID      : {formatted_log_id}".encode('utf-8'),
+                f"Timestamp   : {timestamp_str}".encode('utf-8'),
+                f"Project     : {project_name}".encode('utf-8'),
+                f"Sensor      : {sensor_name}".encode('utf-8'),
+                f"pH Value    : {ph_value:.2f} pH".encode('utf-8'),
+                b"",
+                f"Temperature : {temperature:.1f}°C".encode('utf-8'),
+                f"User        : {user_name}".encode('utf-8'),
+                b"",
+                b"    Powered by: NxGen pHp DT+",
+                ("=" * 32).encode('utf-8'),
+                b"",
+                b"",
+                b"",
+                b"",
+            ]
 
-            # Sensor name
-            sensor = log_data.get("sensor_name", "N/A")
-            line = f"Sensor      : {sensor}\n".encode('utf-8')
-            logger.info(f"Writing: {line}")
-            self.printer.write(line)
+            # Write each line
+            for i, line in enumerate(lines):
+                self.printer.write(line + b'\n')
+                logger.debug(f"Line {i + 1}/{len(lines)}: {line.decode('utf-8', errors='ignore')}")
 
-            # pH Value
-            ph_value = log_data.get("ph_value")
-            if ph_value is not None:
-                line = f"pH Value    : {ph_value:.2f} pH\n\n".encode('utf-8')
-                logger.info(f"Writing: {line}")
-                self.printer.write(line)
+            # Cut paper (if supported)
+            try:
+                self.printer.write(CUT)
+                logger.debug("✅ Cut command sent")
+            except:
+                logger.debug("⚠️ Cut command not supported")
 
-            # Temperature
-            temperature = log_data.get("temperature")
-            if temperature is not None:
-                line = f"Temperature : {temperature:.1f}°C\n".encode('utf-8')
-                logger.info(f"Writing: {line}")
-                self.printer.write(line)
-
-            # User
-            user_name = log_data.get("user_name", "Unknown")
-            line = f"User        : {user_name}\n\n".encode('utf-8')
-            logger.info(f"Writing: {line}")
-            self.printer.write(line)
-
-            # Branding
-            branding = "    Powered by: NxGen pHp DT+\n"
-            logger.info(f"Writing: {branding}")
-            self.printer.write(branding.encode('utf-8'))
-
-            # Separator
-            self.printer.write(b"=" * 32 + b"\n")
-
-            # Feed paper (important!)
-            logger.info("Feeding paper...")
-            self.printer.write(b"\n\n\n\n")
-
-            # Flush the buffer
-            logger.info("Flushing printer buffer...")
+            # Flush buffer to force printing
             self.printer.flush()
+            logger.info(f"✅ Receipt printed successfully for log ID: {log_id}")
 
-            logger.info("✅ Print command sent successfully")
             return True
 
         except Exception as e:
-            logger.error(f"❌ Failed to print receipt: {e}", exc_info=True)
+            logger.error(f"❌ Print failed for log ID {log_id}: {e}", exc_info=True)
             return False
 
     def print_test_receipt(self) -> bool:
