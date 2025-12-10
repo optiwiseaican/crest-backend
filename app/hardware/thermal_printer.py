@@ -1,12 +1,20 @@
 # backend/app/hardware/thermal_printer.py
 import time
 import datetime
-import serial
 import logging
 from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+# Check if pyserial is available
+try:
+    import serial
+
+    SERIAL_AVAILABLE = True
+except ImportError:
+    SERIAL_AVAILABLE = False
+    logger.error("❌ pyserial not installed - run: pip install pyserial")
 
 
 class ThermalPrinter:
@@ -15,8 +23,9 @@ class ThermalPrinter:
     Compatible with ESC/POS thermal printers.
     """
 
-    # Try these ports in order
+    # Try these ports in order (FIXED: added /dev/ttyAMA10 first)
     POSSIBLE_PORTS = [
+        '/dev/ttyAMA10',  # Your actual port from diagnostics
         '/dev/ttyAMA1',  # Pi 4/5 UART
         '/dev/serial0',  # Pi 3/4 UART alias
         '/dev/ttyAMA0',  # Pi 2/3
@@ -28,45 +37,18 @@ class ThermalPrinter:
     def __init__(self, port: Optional[str] = None):
         self.printer: Optional[serial.Serial] = None
         self.port = port
+
+        if not SERIAL_AVAILABLE:
+            logger.error("❌ Cannot initialize printer: pyserial not installed")
+            return
+
         self._connect()
-
-    # Add these methods to your ThermalPrinter class
-    # Location: /backend/app/hardware/thermal_printer.py
-
-    def print_bold(self):
-        """Enable bold text"""
-        if self.printer:
-            self.printer.write(b'\x1B\x45\x01')  # ESC E 1
-
-    def print_normal(self):
-        """Disable bold text"""
-        if self.printer:
-            self.printer.write(b'\x1B\x45\x00')  # ESC E 0
-
-    def print_center(self, text: str):
-        """Print centered text"""
-        if self.printer:
-            self.printer.write(b'\x1B\x61\x01')  # ESC a 1 (center)
-            self.print_text(text)
-            self.printer.write(b'\x1B\x61\x00')  # ESC a 0 (left)
-
-    def print_line(self):
-        """Print separator line"""
-        self.print_text("--------------------------------")
-
-    def print_text(self, text: str):
-        """Print text line"""
-        if self.printer:
-            self.printer.write(f"{text}\n".encode('utf-8'))
-
-    def feed_lines(self, lines: int = 1):
-        """Feed paper by lines"""
-        if self.printer:
-            for _ in range(lines):
-                self.printer.write(b'\n')
 
     def _connect(self):
         """Auto-detect and connect to printer"""
+        if not SERIAL_AVAILABLE:
+            return
+
         ports_to_try = [self.port] if self.port else self.POSSIBLE_PORTS
 
         for port in ports_to_try:
@@ -79,6 +61,7 @@ class ThermalPrinter:
                 continue
 
             try:
+                logger.info(f"🔌 Trying {port}...")
                 self.printer = serial.Serial(
                     port=port,
                     baudrate=self.BAUDRATE,
@@ -91,8 +74,11 @@ class ThermalPrinter:
                 logger.info(f"✅ Thermal printer connected on {port}")
                 self._init_printer()
                 return
-            except Exception as e:
+            except serial.SerialException as e:
                 logger.warning(f"Failed to connect on {port}: {e}")
+                continue
+            except Exception as e:
+                logger.error(f"Unexpected error on {port}: {e}")
                 continue
 
         logger.error("❌ No thermal printer found on any port")
@@ -100,7 +86,14 @@ class ThermalPrinter:
 
     def is_available(self) -> bool:
         """Check if printer is connected and ready"""
-        return self.printer is not None and self.printer.is_open
+        try:
+            return (
+                    SERIAL_AVAILABLE and
+                    self.printer is not None and
+                    self.printer.is_open
+            )
+        except:
+            return False
 
     def _write(self, data):
         """Write data to printer with error handling"""
@@ -112,7 +105,7 @@ class ThermalPrinter:
             if isinstance(data, str):
                 data = data.encode('utf-8')
             self.printer.write(data)
-            time.sleep(0.05)
+            time.sleep(0.02)  # Reduced from 0.05 for better performance
             return True
         except Exception as e:
             logger.error(f"Print error: {e}")
@@ -123,29 +116,22 @@ class ThermalPrinter:
         if not self.is_available():
             return
 
-        # ESC @ - Reset printer
-        self._write(b'\x1B\x40')
-        time.sleep(0.2)
-
-    def _set_align(self, align='left'):
-        """Set text alignment: left, center, right"""
-        align_codes = {
-            'left': b'\x1B\x61\x00',
-            'center': b'\x1B\x61\x01',
-            'right': b'\x1B\x61\x02',
-        }
-        self._write(align_codes.get(align, align_codes['left']))
+        try:
+            # ESC @ - Reset printer
+            self._write(b'\x1B\x40')
+            time.sleep(0.2)
+            logger.debug("✅ Printer initialized")
+        except Exception as e:
+            logger.error(f"Printer init failed: {e}")
 
     def _feed_lines(self, lines=3):
         """Feed paper (advance by n lines)"""
         for _ in range(lines):
             self._write(b'\n')
 
-    # In thermal_printer.py, update print_ph_log_receipt:
-
     def print_ph_log_receipt(
             self,
-            timestamp: datetime,
+            timestamp: datetime.datetime,  # FIXED: was just 'datetime'
             project_name: str,
             log_id: int,
             sensor_name: str,
@@ -165,55 +151,45 @@ class ThermalPrinter:
             timestamp_str = timestamp.strftime("%d-%m-%y  %H.%M.%S")
             formatted_log_id = f"ID-{str(log_id).zfill(4)}"
 
-            # ESC/POS Commands
-            ESC = b'\x1b'
-            INIT = ESC + b'\x40'  # Initialize printer
-            ALIGN_CENTER = ESC + b'\x61\x01'
-            ALIGN_LEFT = ESC + b'\x61\x00'
-            BOLD_ON = ESC + b'\x45\x01'
-            BOLD_OFF = ESC + b'\x45\x00'
-            CUT = b'\x1d\x56\x00'  # Cut paper
-
             # Initialize printer
-            self.printer.write(INIT)
-            logger.debug("✅ Printer initialized")
+            self._write(b'\x1B\x40')  # ESC @ - Reset
+            time.sleep(0.1)
 
-            # Build receipt
+            # Build receipt lines
             lines = [
-                ("=" * 32).encode('utf-8'),
-                f"Log ID      : {formatted_log_id}".encode('utf-8'),
-                f"Timestamp   : {timestamp_str}".encode('utf-8'),
-                f"Project     : {project_name}".encode('utf-8'),
-                f"Sensor      : {sensor_name}".encode('utf-8'),
-                f"pH Value    : {ph_value:.2f} pH".encode('utf-8'),
-                b"",
-                f"Temperature : {temperature:.1f}°C".encode('utf-8'),
-                f"User        : {user_name}".encode('utf-8'),
-                b"",
-                b"    Powered by: NxGen pHp DT+",
-                ("=" * 32).encode('utf-8'),
-                b"",
-                b"",
-                b"",
-                b"",
+                "=" * 32,
+                f"Log ID      : {formatted_log_id}",
+                f"Timestamp   : {timestamp_str}",
+                f"Project     : {project_name}",
+                f"Sensor      : {sensor_name}",
+                f"pH Value    : {ph_value:.2f} pH",
+                "",
+                f"Temperature : {temperature:.1f}°C",
+                f"User        : {user_name}",
+                "",
+                "    Powered by: NxGen pHp DT+",
+                "=" * 32,
+                "",
+                "",
+                "",
             ]
 
             # Write each line
             for i, line in enumerate(lines):
-                self.printer.write(line + b'\n')
-                logger.debug(f"Line {i + 1}/{len(lines)}: {line.decode('utf-8', errors='ignore')}")
+                success = self._write(line + '\n')
+                if not success:
+                    logger.error(f"Failed to write line {i + 1}")
+                    return False
+                logger.debug(f"Line {i + 1}/{len(lines)}: {line}")
 
-            # Cut paper (if supported)
+            # Flush buffer
             try:
-                self.printer.write(CUT)
-                logger.debug("✅ Cut command sent")
-            except:
-                logger.debug("⚠️ Cut command not supported")
+                self.printer.flush()
+                logger.debug("✅ Buffer flushed")
+            except Exception as e:
+                logger.warning(f"Flush warning: {e}")
 
-            # Flush buffer to force printing
-            self.printer.flush()
             logger.info(f"✅ Receipt printed successfully for log ID: {log_id}")
-
             return True
 
         except Exception as e:
@@ -226,17 +202,36 @@ class ThermalPrinter:
             logger.error("Printer not available for test")
             return False
 
-        self._write("================================\n")
-        self._write("     PRINTER TEST\n")
-        self._write("================================\n")
-        self._write(f"Port: {self.printer.port}\n")
-        self._write(f"Time: {datetime.datetime.now()}\n")
-        self._write("================================\n")
-        self._write("If you can read this,\n")
-        self._write("printer is working!\n")
-        self._write("================================\n")
-        self._feed_lines(3)
-        return True
+        try:
+            logger.info("🖨️ Printing test receipt...")
+
+            # Initialize
+            self._write(b'\x1B\x40')
+            time.sleep(0.1)
+
+            # FIXED: Use datetime.datetime.now()
+            current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            # Print test
+            self._write("================================\n")
+            self._write("     PRINTER TEST\n")
+            self._write("================================\n")
+            self._write(f"Port: {self.printer.port}\n")
+            self._write(f"Baud: {self.BAUDRATE}\n")
+            self._write(f"Time: {current_time}\n")
+            self._write("================================\n")
+            self._write("If you can read this,\n")
+            self._write("printer is working!\n")
+            self._write("================================\n")
+            self._feed_lines(3)
+
+            self.printer.flush()
+            logger.info("✅ Test receipt sent")
+            return True
+
+        except Exception as e:
+            logger.error(f"Test print failed: {e}", exc_info=True)
+            return False
 
     def close(self):
         """Close printer connection"""
