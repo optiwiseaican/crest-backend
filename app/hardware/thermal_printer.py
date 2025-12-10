@@ -143,49 +143,89 @@ class ThermalPrinter:
 
     # In thermal_printer.py, update print_ph_log_receipt:
 
-    def print_ph_log_receipt(
-            self,
-            timestamp: datetime.datetime,
-            project_name: str,
-            log_id: int,
-            sensor_name: str,
-            ph_value: float,
-            temperature: float,
-            user_name: str,
-    ) -> bool:
-        """Print pH log receipt"""
-        if not self.is_available():
-            logger.error("Cannot print: Printer not available")
+    def print_ph_log_receipt(self, log_data: dict) -> bool:
+        """Print a receipt for pH log entry"""
+        if not self.printer:
+            logger.error("Printer not initialized")
             return False
 
         try:
-            timestamp_str = timestamp.strftime("%d-%m-%y  %H.%M.%S")
-            formatted_log_id = f"ID-{str(log_id).zfill(4)}"  # ID-0001 format
+            logger.info(f"🖨️ Starting print for log: {log_data.get('id', 'N/A')}")
 
-            lines = [
-                f"Log ID      : {formatted_log_id}",
-                f"Timestamp   : {timestamp_str}",
-                f"Project     : {project_name}",
-                f"Sensor      : {sensor_name}",
-                f"pH Value    : {ph_value:.2f} pH",
-                "",
-                f"Temperature : {temperature:.1f}°C",
-                f"User        : {user_name}",
-                "",
-                "    Powered by: NxGen pHp DT+",
-            ]
+            # Separator
+            self.printer.write(b"=" * 32 + b"\n")
 
-            self._write("================================\n")
-            for line in lines:
-                self._write(line + "\n")
-            self._write("================================\n")
-            self._feed_lines(3)
+            # Log ID
+            log_id = log_data.get("id", "N/A")
+            line = f"Log ID      : {log_id}\n".encode('utf-8')
+            logger.info(f"Writing: {line}")
+            self.printer.write(line)
 
-            logger.info(f"✅ Printed receipt: pH={ph_value:.2f}")
+            # Timestamp
+            timestamp = log_data.get("timestamp", "")
+            if timestamp:
+                try:
+                    dt = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+                    formatted_time = dt.strftime("%d-%m-%y  %H.%M.%S")
+                    line = f"Timestamp   : {formatted_time}\n".encode('utf-8')
+                    logger.info(f"Writing: {line}")
+                    self.printer.write(line)
+                except Exception as e:
+                    logger.error(f"Timestamp format error: {e}")
+
+            # Project name
+            project = log_data.get("project_name", "N/A")
+            line = f"Project     : {project}\n".encode('utf-8')
+            logger.info(f"Writing: {line}")
+            self.printer.write(line)
+
+            # Sensor name
+            sensor = log_data.get("sensor_name", "N/A")
+            line = f"Sensor      : {sensor}\n".encode('utf-8')
+            logger.info(f"Writing: {line}")
+            self.printer.write(line)
+
+            # pH Value
+            ph_value = log_data.get("ph_value")
+            if ph_value is not None:
+                line = f"pH Value    : {ph_value:.2f} pH\n\n".encode('utf-8')
+                logger.info(f"Writing: {line}")
+                self.printer.write(line)
+
+            # Temperature
+            temperature = log_data.get("temperature")
+            if temperature is not None:
+                line = f"Temperature : {temperature:.1f}°C\n".encode('utf-8')
+                logger.info(f"Writing: {line}")
+                self.printer.write(line)
+
+            # User
+            user_name = log_data.get("user_name", "Unknown")
+            line = f"User        : {user_name}\n\n".encode('utf-8')
+            logger.info(f"Writing: {line}")
+            self.printer.write(line)
+
+            # Branding
+            branding = "    Powered by: NxGen pHp DT+\n"
+            logger.info(f"Writing: {branding}")
+            self.printer.write(branding.encode('utf-8'))
+
+            # Separator
+            self.printer.write(b"=" * 32 + b"\n")
+
+            # Feed paper (important!)
+            logger.info("Feeding paper...")
+            self.printer.write(b"\n\n\n\n")
+
+            # Flush the buffer
+            logger.info("Flushing printer buffer...")
+            self.printer.flush()
+
+            logger.info("✅ Print command sent successfully")
             return True
 
         except Exception as e:
-            logger.error(f"Error printing receipt: {e}")
+            logger.error(f"❌ Failed to print receipt: {e}", exc_info=True)
             return False
 
     def print_test_receipt(self) -> bool:
