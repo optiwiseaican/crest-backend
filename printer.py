@@ -4,29 +4,82 @@
 import time
 import datetime
 import serial
+from pathlib import Path
 
-PRINTER_PORT = '/dev/ttyAMA1'   # or '/dev/serial0' if you prefer
+# UPDATED: Prioritize USB port first (your working port)
+POSSIBLE_PORTS = [
+    '/dev/usb/lp0',  # USB printer (YOUR WORKING PORT)
+    '/dev/usb/lp1',  # USB printer alternate
+    '/dev/ttyAMA1',  # UART fallback
+    '/dev/serial0',  # Pi 3/4 UART alias
+    '/dev/ttyAMA0',  # Pi 2/3
+    '/dev/ttyS0',  # Alternative
+]
+
 PRINTER_BAUDRATE = 9600
 
-def print_to_thermal(text):
+
+def find_printer_port():
+    """Auto-detect printer on available ports"""
+    for port in POSSIBLE_PORTS:
+        if Path(port).exists():
+            try:
+                # Check if it's a USB port
+                is_usb = 'usb' in port.lower() or 'lp' in port.lower()
+                print(f"🔌 Trying {port} ({'USB' if is_usb else 'UART'})...")
+
+                if is_usb:
+                    # USB printer connection (simpler settings)
+                    test_printer = serial.Serial(
+                        port=port,
+                        baudrate=PRINTER_BAUDRATE,
+                        timeout=2,
+                        write_timeout=3
+                    )
+                else:
+                    # UART connection (full settings)
+                    test_printer = serial.Serial(
+                        port=port,
+                        baudrate=PRINTER_BAUDRATE,
+                        parity=serial.PARITY_NONE,
+                        stopbits=serial.STOPBITS_ONE,
+                        bytesize=serial.EIGHTBITS,
+                        timeout=1
+                    )
+
+                print(f"✅ Printer found on {port} ({'USB' if is_usb else 'UART'})")
+                return test_printer, is_usb
+            except Exception as e:
+                print(f"❌ Failed on {port}: {e}")
+                continue
+
+    print("❌ No printer found on any port")
+    return None, False
+
+
+def print_to_thermal(printer, text, is_usb=False):
     """Send text or bytes to thermal printer"""
-    if printer.is_open:
+    if printer and printer.is_open:
         try:
             printer.write(text.encode() if isinstance(text, str) else text)
-            time.sleep(0.05)
+            # USB printers need longer delays
+            time.sleep(0.05 if is_usb else 0.02)
         except Exception as e:
             print("Print error:", e)
 
-def init_printer():
+
+def init_printer(printer, is_usb=False):
     """Initialize printer (ESC @)"""
-    print_to_thermal(b'\x1B\x40')   # ESC @ reset
-    time.sleep(0.1)
+    print_to_thermal(printer, b'\x1B\x40', is_usb)  # ESC @ reset
+    time.sleep(0.3 if is_usb else 0.1)
 
-def print_separator():
+
+def print_separator(printer, is_usb=False):
     """Print line separator"""
-    print_to_thermal("================================\n")
+    print_to_thermal(printer, "================================\n", is_usb)
 
-def print_report(project_name, sensor_name, value_ph, temperature_c, user_name):
+
+def print_report(printer, project_name, sensor_name, value_ph, temperature_c, user_name, is_usb=False):
     """Print formatted PH report"""
 
     # Build timestamp like: 26-11-25  12.55.23
@@ -46,39 +99,67 @@ def print_report(project_name, sensor_name, value_ph, temperature_c, user_name):
     ]
 
     # Header
-    print_separator()
+    print_separator(printer, is_usb)
     for line in lines:
-        print_to_thermal(line + "\n")
-    print_separator()
+        print_to_thermal(printer, line + "\n", is_usb)
+    print_separator(printer, is_usb)
 
-    # Feed some paper
-    print_to_thermal("\n\n\n")
+    # Feed some paper (extra feed for USB)
+    print_to_thermal(printer, "\n\n\n" if not is_usb else "\n\n\n\n\n", is_usb)
+
+
+def print_test_receipt(printer, is_usb=False):
+    """Print a test receipt"""
+    init_printer(printer, is_usb)
+
+    current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    print_to_thermal(printer, "================================\n", is_usb)
+    print_to_thermal(printer, "     PRINTER TEST\n", is_usb)
+    print_to_thermal(printer, "================================\n", is_usb)
+    print_to_thermal(printer, f"Port: {printer.port}\n", is_usb)
+    print_to_thermal(printer, f"Type: {'USB' if is_usb else 'UART'}\n", is_usb)
+    print_to_thermal(printer, f"Baud: {PRINTER_BAUDRATE}\n", is_usb)
+    print_to_thermal(printer, f"Time: {current_time}\n", is_usb)
+    print_to_thermal(printer, "================================\n", is_usb)
+    print_to_thermal(printer, "If you can read this,\n", is_usb)
+    print_to_thermal(printer, "printer is working!\n", is_usb)
+    print_to_thermal(printer, "================================\n", is_usb)
+    print_to_thermal(printer, "\n\n\n", is_usb)
+
+    printer.flush()
+    print("✅ Test receipt sent")
+
 
 # ----------------- MAIN -----------------
 
-try:
-    printer = serial.Serial(
-        port=PRINTER_PORT,
-        baudrate=PRINTER_BAUDRATE,
-        parity=serial.PARITY_NONE,
-        stopbits=serial.STOPBITS_ONE,
-        bytesize=serial.EIGHTBITS,
-        timeout=1
-    )
-    print("Printer initialized on", PRINTER_PORT)
-except Exception as e:
-    print("Failed to initialize printer:", e)
-    exit(1)
+if __name__ == "__main__":
+    # Auto-detect printer
+    printer, is_usb = find_printer_port()
 
-# Init printer and print one sample report
-init_printer()
+    if not printer:
+        print("❌ Cannot continue without printer")
+        exit(1)
 
-project_name   = "AIR  PH"
-sensor_name    = "PH"
-value_ph       = 7.00
-temperature_c  = 25
-user_name      = "RAZA"
+    print(f"🖨️ Using printer on {printer.port} ({'USB' if is_usb else 'UART'})")
 
-print_report(project_name, sensor_name, value_ph, temperature_c, user_name)
+    # Print test receipt
+    print("\n📄 Printing test receipt...")
+    print_test_receipt(printer, is_usb)
 
-printer.close()
+    time.sleep(1)
+
+    # Print sample PH report
+    print("\n📄 Printing sample PH report...")
+    init_printer(printer, is_usb)
+
+    project_name = "AIR  PH"
+    sensor_name = "PH"
+    value_ph = 7.00
+    temperature_c = 25
+    user_name = "RAZA"
+
+    print_report(printer, project_name, sensor_name, value_ph, temperature_c, user_name, is_usb)
+
+    print("✅ Printing complete!")
+    printer.close()

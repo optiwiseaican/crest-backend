@@ -21,11 +21,14 @@ class ThermalPrinter:
     """
     Thermal printer interface for pH sensor reports.
     Compatible with ESC/POS thermal printers.
+    Supports both USB and UART connections.
     """
 
-    # Try these ports in order (FIXED: added /dev/ttyAMA10 first)
+    # UPDATED: Prioritize USB ports first (from your working command)
     POSSIBLE_PORTS = [
-        '/dev/ttyAMA10',  # Your actual port from diagnostics
+        '/dev/usb/lp0',  # USB printer (YOUR WORKING PORT)
+        '/dev/usb/lp1',  # USB printer alternate
+        '/dev/ttyAMA10',  # UART backup
         '/dev/ttyAMA1',  # Pi 4/5 UART
         '/dev/serial0',  # Pi 3/4 UART alias
         '/dev/ttyAMA0',  # Pi 2/3
@@ -37,6 +40,7 @@ class ThermalPrinter:
     def __init__(self, port: Optional[str] = None):
         self.printer: Optional[serial.Serial] = None
         self.port = port
+        self.is_usb = False  # Track if using USB connection
 
         if not SERIAL_AVAILABLE:
             logger.error("❌ Cannot initialize printer: pyserial not installed")
@@ -45,7 +49,7 @@ class ThermalPrinter:
         self._connect()
 
     def _connect(self):
-        """Auto-detect and connect to printer"""
+        """Auto-detect and connect to printer (USB or UART)"""
         if not SERIAL_AVAILABLE:
             return
 
@@ -60,20 +64,36 @@ class ThermalPrinter:
                 logger.debug(f"Port {port} does not exist, skipping...")
                 continue
 
+            # Detect if USB port
+            self.is_usb = 'usb' in port.lower() or 'lp' in port.lower()
+
             try:
-                logger.info(f"🔌 Trying {port}...")
-                self.printer = serial.Serial(
-                    port=port,
-                    baudrate=self.BAUDRATE,
-                    parity=serial.PARITY_NONE,
-                    stopbits=serial.STOPBITS_ONE,
-                    bytesize=serial.EIGHTBITS,
-                    timeout=1,
-                    write_timeout=2
-                )
-                logger.info(f"✅ Thermal printer connected on {port}")
+                logger.info(f"🔌 Trying {port} ({'USB' if self.is_usb else 'UART'})...")
+
+                if self.is_usb:
+                    # USB printer connection (simpler settings)
+                    self.printer = serial.Serial(
+                        port=port,
+                        baudrate=self.BAUDRATE,
+                        timeout=2,
+                        write_timeout=3
+                    )
+                else:
+                    # UART connection (full settings)
+                    self.printer = serial.Serial(
+                        port=port,
+                        baudrate=self.BAUDRATE,
+                        parity=serial.PARITY_NONE,
+                        stopbits=serial.STOPBITS_ONE,
+                        bytesize=serial.EIGHTBITS,
+                        timeout=1,
+                        write_timeout=2
+                    )
+
+                logger.info(f"✅ Thermal printer connected on {port} ({'USB' if self.is_usb else 'UART'})")
                 self._init_printer()
                 return
+
             except serial.SerialException as e:
                 logger.warning(f"Failed to connect on {port}: {e}")
                 continue
@@ -104,8 +124,15 @@ class ThermalPrinter:
         try:
             if isinstance(data, str):
                 data = data.encode('utf-8')
+
             self.printer.write(data)
-            time.sleep(0.02)  # Reduced from 0.05 for better performance
+
+            # USB printers need longer delays
+            if self.is_usb:
+                time.sleep(0.05)
+            else:
+                time.sleep(0.02)
+
             return True
         except Exception as e:
             logger.error(f"Print error: {e}")
@@ -119,8 +146,8 @@ class ThermalPrinter:
         try:
             # ESC @ - Reset printer
             self._write(b'\x1B\x40')
-            time.sleep(0.2)
-            logger.debug("✅ Printer initialized")
+            time.sleep(0.3 if self.is_usb else 0.2)
+            logger.debug(f"✅ Printer initialized ({'USB' if self.is_usb else 'UART'})")
         except Exception as e:
             logger.error(f"Printer init failed: {e}")
 
@@ -131,7 +158,7 @@ class ThermalPrinter:
 
     def print_ph_log_receipt(
             self,
-            timestamp: datetime.datetime,  # FIXED: was just 'datetime'
+            timestamp: datetime.datetime,
             project_name: str,
             log_id: int,
             sensor_name: str,
@@ -145,7 +172,7 @@ class ThermalPrinter:
             return False
 
         try:
-            logger.info(f"🖨️ Starting print for log ID: {log_id}")
+            logger.info(f"🖨️ Starting print for log ID: {log_id} on {'USB' if self.is_usb else 'UART'}")
 
             # Format data
             timestamp_str = timestamp.strftime("%d-%m-%y  %H.%M.%S")
@@ -153,7 +180,7 @@ class ThermalPrinter:
 
             # Initialize printer
             self._write(b'\x1B\x40')  # ESC @ - Reset
-            time.sleep(0.1)
+            time.sleep(0.2)
 
             # Build receipt lines
             lines = [
@@ -189,6 +216,10 @@ class ThermalPrinter:
             except Exception as e:
                 logger.warning(f"Flush warning: {e}")
 
+            # Extra feed for USB printers
+            if self.is_usb:
+                self._feed_lines(2)
+
             logger.info(f"✅ Receipt printed successfully for log ID: {log_id}")
             return True
 
@@ -203,13 +234,12 @@ class ThermalPrinter:
             return False
 
         try:
-            logger.info("🖨️ Printing test receipt...")
+            logger.info(f"🖨️ Printing test receipt on {'USB' if self.is_usb else 'UART'}...")
 
             # Initialize
             self._write(b'\x1B\x40')
-            time.sleep(0.1)
+            time.sleep(0.2)
 
-            # FIXED: Use datetime.datetime.now()
             current_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
             # Print test
@@ -217,6 +247,7 @@ class ThermalPrinter:
             self._write("     PRINTER TEST\n")
             self._write("================================\n")
             self._write(f"Port: {self.printer.port}\n")
+            self._write(f"Type: {'USB' if self.is_usb else 'UART'}\n")
             self._write(f"Baud: {self.BAUDRATE}\n")
             self._write(f"Time: {current_time}\n")
             self._write("================================\n")
