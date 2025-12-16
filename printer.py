@@ -5,25 +5,8 @@
 Thermal Printer Script - USB & UART Support
 ============================================
 
-IMPORTANT - USB PERMISSION FIX:
-If you get "Permission denied" error on /dev/usb/lp0, run these commands:
-
-Quick Fix (temporary):
-    sudo chmod 666 /dev/usb/lp0
-
-Permanent Fix (recommended):
-    sudo usermod -a -G lp $USER
-    sudo tee /etc/udev/rules.d/99-thermal-printer.rules > /dev/null << 'EOF'
-    KERNEL=="lp[0-9]*", SUBSYSTEM=="usb", MODE="0666", GROUP="lp"
-    EOF
-    sudo udevadm control --reload-rules
-    sudo udevadm trigger
-
-Then logout/login or run: newgrp lp
-
-Verify:
-    ls -la /dev/usb/lp0  # Should show: crw-rw-rw-
-    groups               # Should include 'lp'
+USB printers (/dev/usb/lp*) are accessed as FILE devices, not serial ports.
+UART printers (/dev/ttyAMA*, /dev/serial0) use PySerial.
 """
 
 import time
@@ -31,11 +14,11 @@ import datetime
 import serial
 from pathlib import Path
 
-# UPDATED: Prioritize USB port first (your working port)
+# Prioritize USB port first
 POSSIBLE_PORTS = [
-    '/dev/usb/lp0',  # USB printer (YOUR WORKING PORT) - needs permissions!
+    '/dev/usb/lp0',  # USB printer (FILE device)
     '/dev/usb/lp1',  # USB printer alternate
-    '/dev/ttyAMA1',  # UART fallback
+    '/dev/ttyAMA1',  # UART (serial)
     '/dev/serial0',  # Pi 3/4 UART alias
     '/dev/ttyAMA0',  # Pi 2/3
     '/dev/ttyS0',  # Alternative
@@ -44,64 +27,88 @@ POSSIBLE_PORTS = [
 PRINTER_BAUDRATE = 9600
 
 
+class PrinterConnection:
+    """Unified printer connection handler for USB and UART"""
+
+    def __init__(self, port, is_usb=False):
+        self.port = port
+        self.is_usb = is_usb
+        self.serial_conn = None
+        self.file_handle = None
+
+        if is_usb:
+            # USB: Open as file
+            self.file_handle = open(port, 'wb')
+        else:
+            # UART: Use PySerial
+            self.serial_conn = serial.Serial(
+                port=port,
+                baudrate=PRINTER_BAUDRATE,
+                parity=serial.PARITY_NONE,
+                stopbits=serial.STOPBITS_ONE,
+                bytesize=serial.EIGHTBITS,
+                timeout=1
+            )
+
+    def write(self, data):
+        """Write data to printer"""
+        if isinstance(data, str):
+            data = data.encode('utf-8')
+
+        if self.is_usb:
+            self.file_handle.write(data)
+            self.file_handle.flush()
+        else:
+            self.serial_conn.write(data)
+
+    def flush(self):
+        """Flush output buffer"""
+        if self.is_usb:
+            self.file_handle.flush()
+        else:
+            self.serial_conn.flush()
+
+    def close(self):
+        """Close connection"""
+        if self.is_usb and self.file_handle:
+            self.file_handle.close()
+        elif self.serial_conn:
+            self.serial_conn.close()
+
+    @property
+    def is_open(self):
+        """Check if connection is open"""
+        if self.is_usb:
+            return self.file_handle is not None and not self.file_handle.closed
+        else:
+            return self.serial_conn is not None and self.serial_conn.is_open
+
+
 def find_printer_port():
     """Auto-detect printer on available ports"""
-    permission_error_found = False
-
     for port in POSSIBLE_PORTS:
-        if Path(port).exists():
-            try:
-                # Check if it's a USB port
-                is_usb = 'usb' in port.lower() or 'lp' in port.lower()
-                print(f"🔌 Trying {port} ({'USB' if is_usb else 'UART'})...")
+        if not Path(port).exists():
+            continue
 
-                if is_usb:
-                    # USB printer connection (simpler settings)
-                    test_printer = serial.Serial(
-                        port=port,
-                        baudrate=PRINTER_BAUDRATE,
-                        timeout=2,
-                        write_timeout=3
-                    )
-                else:
-                    # UART connection (full settings)
-                    test_printer = serial.Serial(
-                        port=port,
-                        baudrate=PRINTER_BAUDRATE,
-                        parity=serial.PARITY_NONE,
-                        stopbits=serial.STOPBITS_ONE,
-                        bytesize=serial.EIGHTBITS,
-                        timeout=1
-                    )
+        # Detect if USB port
+        is_usb = 'usb' in port.lower() or 'lp' in port.lower()
 
-                print(f"✅ Printer found on {port} ({'USB' if is_usb else 'UART'})")
-                return test_printer, is_usb
+        try:
+            print(f"🔌 Trying {port} ({'USB' if is_usb else 'UART'})...")
 
-            except serial.SerialException as e:
-                error_msg = str(e)
+            # Try to open connection
+            printer = PrinterConnection(port, is_usb)
 
-                # Check for permission error
-                if "Permission denied" in error_msg or "[Errno 13]" in error_msg:
-                    permission_error_found = True
-                    print(f"❌ Permission denied on {port}")
-                    print(f"   💡 Fix: sudo chmod 666 {port}")
-                    print(f"   💡 Or: sudo usermod -a -G lp $USER && newgrp lp")
-                else:
-                    print(f"❌ Failed on {port}: {e}")
-                continue
+            print(f"✅ Printer found on {port} ({'USB' if is_usb else 'UART'})")
+            return printer, is_usb
 
-            except Exception as e:
-                print(f"❌ Unexpected error on {port}: {e}")
-                continue
-
-    # Show helpful message if permission errors were found
-    if permission_error_found:
-        print("\n⚠️  PERMISSION ISSUE DETECTED!")
-        print("Run these commands to fix USB printer permissions:")
-        print("  sudo usermod -a -G lp $USER")
-        print("  sudo chmod 666 /dev/usb/lp0")
-        print("  newgrp lp")
-        print("")
+        except PermissionError:
+            print(f"❌ Permission denied on {port}")
+            print(f"   💡 Fix: sudo chmod 666 {port}")
+            continue
+        except Exception as e:
+            print(f"❌ Failed on {port}: {e}")
+            continue
 
     print("❌ No printer found on any port")
     return None, False
@@ -131,7 +138,6 @@ def print_separator(printer, is_usb=False):
 
 def print_report(printer, project_name, sensor_name, value_ph, temperature_c, user_name, is_usb=False):
     """Print formatted PH report"""
-
     # Build timestamp like: 26-11-25  12.55.23
     now = datetime.datetime.now()
     ts = now.strftime("%d-%m-%y  %H.%M.%S")
@@ -169,7 +175,6 @@ def print_test_receipt(printer, is_usb=False):
     print_to_thermal(printer, "================================\n", is_usb)
     print_to_thermal(printer, f"Port: {printer.port}\n", is_usb)
     print_to_thermal(printer, f"Type: {'USB' if is_usb else 'UART'}\n", is_usb)
-    print_to_thermal(printer, f"Baud: {PRINTER_BAUDRATE}\n", is_usb)
     print_to_thermal(printer, f"Time: {current_time}\n", is_usb)
     print_to_thermal(printer, "================================\n", is_usb)
     print_to_thermal(printer, "If you can read this,\n", is_usb)

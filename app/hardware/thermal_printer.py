@@ -3,32 +3,20 @@
 Thermal Printer Module - USB & UART Support
 ============================================
 
-IMPORTANT - USB PERMISSION FIX:
-If you get "Permission denied" error on /dev/usb/lp0, run these commands:
+USB printers (/dev/usb/lp*) are accessed as FILE devices, not serial ports.
+UART printers (/dev/ttyAMA*, /dev/serial0) use PySerial.
 
-Quick Fix (temporary):
+USB PERMISSION FIX (if needed):
     sudo chmod 666 /dev/usb/lp0
-
-Permanent Fix (recommended):
     sudo usermod -a -G lp $USER
-    sudo tee /etc/udev/rules.d/99-thermal-printer.rules > /dev/null << 'EOF'
-    KERNEL=="lp[0-9]*", SUBSYSTEM=="usb", MODE="0666", GROUP="lp"
-    EOF
-    sudo udevadm control --reload-rules
-    sudo udevadm trigger
-
-Then logout/login or run: newgrp lp
-
-Verify:
-    ls -la /dev/usb/lp0  # Should show: crw-rw-rw-
-    groups               # Should include 'lp'
+    newgrp lp
 """
 
 import time
 import datetime
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +34,13 @@ class ThermalPrinter:
     """
     Thermal printer interface for pH sensor reports.
     Compatible with ESC/POS thermal printers.
-    Supports both USB and UART connections.
+    Supports both USB (file device) and UART (serial) connections.
     """
 
-    # UPDATED: Prioritize USB ports first (from your working command)
     POSSIBLE_PORTS = [
-        '/dev/usb/lp0',  # USB printer (YOUR WORKING PORT)
+        '/dev/usb/lp0',  # USB printer (FILE device)
         '/dev/usb/lp1',  # USB printer alternate
-        '/dev/ttyAMA10',  # UART backup
+        '/dev/ttyAMA10',  # UART
         '/dev/ttyAMA1',  # Pi 4/5 UART
         '/dev/serial0',  # Pi 3/4 UART alias
         '/dev/ttyAMA0',  # Pi 2/3
@@ -63,29 +50,22 @@ class ThermalPrinter:
     BAUDRATE = 9600
 
     def __init__(self, port: Optional[str] = None):
-        self.printer: Optional[serial.Serial] = None
-        self.port = port
-        self.is_usb = False  # Track if using USB connection
-
-        if not SERIAL_AVAILABLE:
-            logger.error("❌ Cannot initialize printer: pyserial not installed")
-            return
+        self.printer: Optional[Union[serial.Serial, object]] = None
+        self.file_handle = None  # For USB printers
+        self.port = None
+        self.is_usb = False
+        self.specified_port = port
 
         self._connect()
 
     def _connect(self):
-        """Auto-detect and connect to printer (USB or UART)"""
-        if not SERIAL_AVAILABLE:
-            return
-
-        ports_to_try = [self.port] if self.port else self.POSSIBLE_PORTS
-        permission_error_found = False
+        """Auto-detect and connect to printer (USB file or UART serial)"""
+        ports_to_try = [self.specified_port] if self.specified_port else self.POSSIBLE_PORTS
 
         for port in ports_to_try:
             if not port:
                 continue
 
-            # Check if port exists
             if not Path(port).exists():
                 logger.debug(f"Port {port} does not exist, skipping...")
                 continue
@@ -97,15 +77,16 @@ class ThermalPrinter:
                 logger.info(f"🔌 Trying {port} ({'USB' if self.is_usb else 'UART'})...")
 
                 if self.is_usb:
-                    # USB printer connection (simpler settings)
-                    self.printer = serial.Serial(
-                        port=port,
-                        baudrate=self.BAUDRATE,
-                        timeout=2,
-                        write_timeout=3
-                    )
+                    # USB printer: Open as file device
+                    self.file_handle = open(port, 'wb')
+                    self.port = port
+                    logger.info(f"✅ USB printer connected on {port}")
                 else:
-                    # UART connection (full settings)
+                    # UART: Use PySerial
+                    if not SERIAL_AVAILABLE:
+                        logger.warning("PySerial not available for UART connection")
+                        continue
+
                     self.printer = serial.Serial(
                         port=port,
                         baudrate=self.BAUDRATE,
@@ -115,47 +96,29 @@ class ThermalPrinter:
                         timeout=1,
                         write_timeout=2
                     )
+                    self.port = port
+                    logger.info(f"✅ UART printer connected on {port}")
 
-                logger.info(f"✅ Thermal printer connected on {port} ({'USB' if self.is_usb else 'UART'})")
                 self._init_printer()
                 return
 
-            except serial.SerialException as e:
-                error_msg = str(e)
-
-                # Check for permission error
-                if "Permission denied" in error_msg or "[Errno 13]" in error_msg:
-                    permission_error_found = True
-                    logger.warning(f"❌ Permission denied on {port}")
-                    logger.warning(f"   💡 Fix: sudo chmod 666 {port}")
-                    logger.warning(f"   💡 Or: sudo usermod -a -G lp $USER && newgrp lp")
-                else:
-                    logger.warning(f"Failed to connect on {port}: {e}")
+            except PermissionError as e:
+                logger.warning(f"❌ Permission denied on {port}")
+                logger.warning(f"   💡 Fix: sudo chmod 666 {port}")
                 continue
-
             except Exception as e:
-                logger.error(f"Unexpected error on {port}: {e}")
+                logger.warning(f"Failed to connect on {port}: {e}")
                 continue
-
-        # Show helpful message if permission errors were found
-        if permission_error_found:
-            logger.error("⚠️  USB PERMISSION ISSUE DETECTED!")
-            logger.error("Run these commands to fix USB printer permissions:")
-            logger.error("  sudo usermod -a -G lp $USER")
-            logger.error("  sudo chmod 666 /dev/usb/lp0")
-            logger.error("  newgrp lp")
 
         logger.error("❌ No thermal printer found on any port")
-        self.printer = None
 
     def is_available(self) -> bool:
         """Check if printer is connected and ready"""
         try:
-            return (
-                    SERIAL_AVAILABLE and
-                    self.printer is not None and
-                    self.printer.is_open
-            )
+            if self.is_usb:
+                return self.file_handle is not None and not self.file_handle.closed
+            else:
+                return SERIAL_AVAILABLE and self.printer is not None and self.printer.is_open
         except:
             return False
 
@@ -169,13 +132,14 @@ class ThermalPrinter:
             if isinstance(data, str):
                 data = data.encode('utf-8')
 
-            self.printer.write(data)
+            if self.is_usb:
+                self.file_handle.write(data)
+                self.file_handle.flush()
+            else:
+                self.printer.write(data)
 
             # USB printers need longer delays
-            if self.is_usb:
-                time.sleep(0.05)
-            else:
-                time.sleep(0.02)
+            time.sleep(0.05 if self.is_usb else 0.02)
 
             return True
         except Exception as e:
@@ -253,13 +217,6 @@ class ThermalPrinter:
                     return False
                 logger.debug(f"Line {i + 1}/{len(lines)}: {line}")
 
-            # Flush buffer
-            try:
-                self.printer.flush()
-                logger.debug("✅ Buffer flushed")
-            except Exception as e:
-                logger.warning(f"Flush warning: {e}")
-
             # Extra feed for USB printers
             if self.is_usb:
                 self._feed_lines(2)
@@ -290,9 +247,10 @@ class ThermalPrinter:
             self._write("================================\n")
             self._write("     PRINTER TEST\n")
             self._write("================================\n")
-            self._write(f"Port: {self.printer.port}\n")
+            self._write(f"Port: {self.port}\n")
             self._write(f"Type: {'USB' if self.is_usb else 'UART'}\n")
-            self._write(f"Baud: {self.BAUDRATE}\n")
+            if not self.is_usb:
+                self._write(f"Baud: {self.BAUDRATE}\n")
             self._write(f"Time: {current_time}\n")
             self._write("================================\n")
             self._write("If you can read this,\n")
@@ -300,7 +258,6 @@ class ThermalPrinter:
             self._write("================================\n")
             self._feed_lines(3)
 
-            self.printer.flush()
             logger.info("✅ Test receipt sent")
             return True
 
@@ -310,12 +267,15 @@ class ThermalPrinter:
 
     def close(self):
         """Close printer connection"""
-        if self.printer and self.printer.is_open:
-            try:
+        try:
+            if self.is_usb and self.file_handle:
+                self.file_handle.close()
+                logger.info("USB printer connection closed")
+            elif self.printer and hasattr(self.printer, 'is_open') and self.printer.is_open:
                 self.printer.close()
-                logger.info("Printer connection closed")
-            except Exception as e:
-                logger.error(f"Error closing printer: {e}")
+                logger.info("UART printer connection closed")
+        except Exception as e:
+            logger.error(f"Error closing printer: {e}")
 
 
 # Singleton instance
