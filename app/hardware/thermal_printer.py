@@ -164,6 +164,67 @@ class ThermalPrinter:
         for _ in range(lines):
             self._write(b'\n')
 
+    def print_bold(self, text: str) -> bool:
+        """Print text in bold"""
+        try:
+            # ESC E 1 - Enable bold
+            self._write(b'\x1B\x45\x01')
+            self._write(text)
+            # ESC E 0 - Disable bold
+            self._write(b'\x1B\x45\x00')
+            return True
+        except Exception as e:
+            logger.error(f"Bold print failed: {e}")
+            return False
+
+    def print_underline(self, text: str) -> bool:
+        """Print text with underline"""
+        try:
+            # ESC - 1 - Enable underline
+            self._write(b'\x1B\x2D\x01')
+            self._write(text)
+            # ESC - 0 - Disable underline
+            self._write(b'\x1B\x2D\x00')
+            return True
+        except Exception as e:
+            logger.error(f"Underline print failed: {e}")
+            return False
+
+    def print_centered(self, text: str) -> bool:
+        """Print text centered"""
+        try:
+            # ESC a 1 - Center alignment
+            self._write(b'\x1B\x61\x01')
+            self._write(text + '\n')
+            # ESC a 0 - Left alignment
+            self._write(b'\x1B\x61\x00')
+            return True
+        except Exception as e:
+            logger.error(f"Centered print failed: {e}")
+            return False
+
+    def print_large(self, text: str) -> bool:
+        """Print text in large size (double width and height)"""
+        try:
+            # GS ! 0x33 - Double width and double height
+            self._write(b'\x1D\x21\x33')
+            self._write(text + '\n')
+            # GS ! 0 - Normal size
+            self._write(b'\x1D\x21\x00')
+            return True
+        except Exception as e:
+            logger.error(f"Large print failed: {e}")
+            return False
+
+    def print_separator_line(self, char: str = '=', length: int = 32) -> bool:
+        """Print a separator line"""
+        try:
+            self._write((char * length) + '\n')
+            return True
+        except Exception as e:
+            logger.error(f"Separator print failed: {e}")
+            return False
+
     def print_ph_log_receipt(
             self,
             timestamp: datetime.datetime,
