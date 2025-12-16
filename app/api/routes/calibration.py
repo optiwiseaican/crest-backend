@@ -12,7 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional
 from datetime import datetime
-from ...hardware.thermal_printer import ThermalPrinter
+import time
+from ...hardware.thermal_printer import get_printer
 
 router = APIRouter()
 
@@ -204,23 +205,42 @@ def get_router(service: CalibrationService, get_current_user_dependency=None):
     async def print_calibration(request: PrintCalibrationRequest):
         """Print calibration history to thermal printer"""
 
-        printer = ThermalPrinter()
+        import logging
+        logger = logging.getLogger(__name__)
+
+        logger.info(f"🖨️ Calibration print request received")
+        logger.info(f"   Device: {request.device_id}")
+        logger.info(f"   Mode: {request.mode}")
+        logger.info(f"   Points: {len(request.points)}")
+
+        # Use singleton to avoid "device busy" error
+        printer = get_printer()
 
         if not printer.is_available():
+            logger.error("❌ Printer not available")
             return {
                 "printed": False,
                 "message": "Printer not available"
             }
 
+        logger.info(f"✅ Printer available on {printer.port} ({'USB' if printer.is_usb else 'UART'})")
+
         try:
             # Initialize printer
+            logger.info("📝 Initializing printer...")
             printer._write(b'\x1B\x40')  # ESC @ - Reset
+            time.sleep(0.3)
 
             # Header with bold and centered
-            printer.print_bold("CALIBRATION REPORT\n")
-            printer.print_separator_line('=', 32)
+            logger.info("📝 Writing header...")
+            result = printer.print_bold("CALIBRATION REPORT\n")
+            logger.info(f"   Bold header result: {result}")
+
+            result = printer.print_separator_line('=', 32)
+            logger.info(f"   Separator result: {result}")
 
             # Header info
+            logger.info("📝 Writing calibration info...")
             printer._write(f"Device: {request.device_id}\n")
             printer._write(f"Mode: {request.mode.replace('_', '-').upper()}\n")
             printer._write(f"Date: {request.timestamp[:16]}\n")
@@ -239,9 +259,11 @@ def get_router(service: CalibrationService, get_current_user_dependency=None):
             printer.print_separator_line('-', 32)
 
             # Calibration points
+            logger.info("📝 Writing calibration points...")
             printer.print_bold("CALIBRATION POINTS:\n")
 
-            for point in request.points:
+            for i, point in enumerate(request.points):
+                logger.info(f"   Writing point {i + 1}/{len(request.points)}")
                 printer._write(f"\nStep {point.step + 1}: {point.buffer_name}\n")
                 printer._write(f"  Voltage: {point.captured_voltage:.2f} mV\n")
                 printer._write(f"  Time: {point.datetime[11:19]}\n")
@@ -250,13 +272,26 @@ def get_router(service: CalibrationService, get_current_user_dependency=None):
             printer.print_centered("Thank you!")
             printer._feed_lines(3)
 
+            # Flush to ensure data is sent
+            logger.info("📝 Flushing printer buffer...")
+            if printer.is_usb and printer.file_handle:
+                printer.file_handle.flush()
+                logger.info("   USB buffer flushed")
+            elif printer.printer:
+                printer.printer.flush()
+                logger.info("   UART buffer flushed")
+
+            logger.info("✅ Calibration print completed successfully")
+
             return {
                 "printed": True,
-                "message": "Calibration printed successfully"
+                "message": f"Calibration printed successfully on {printer.port}",
+                "port": printer.port,
+                "connection_type": "USB" if printer.is_usb else "UART"
             }
 
         except Exception as e:
-            print(f"Error printing calibration: {e}")
+            logger.error(f"❌ Print error: {e}", exc_info=True)
             return {
                 "printed": False,
                 "message": f"Print error: {str(e)}"

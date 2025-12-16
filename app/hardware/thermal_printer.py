@@ -40,9 +40,8 @@ class ThermalPrinter:
     POSSIBLE_PORTS = [
         '/dev/usb/lp0',  # USB printer (FILE device)
         '/dev/usb/lp1',  # USB printer alternate
-        '/dev/ttyAMA10',  # UART
+        '/dev/serial0',  # Pi 3/4 UART alias (most common)
         '/dev/ttyAMA1',  # Pi 4/5 UART
-        '/dev/serial0',  # Pi 3/4 UART alias
         '/dev/ttyAMA0',  # Pi 2/3
         '/dev/ttyS0',  # Alternative
     ]
