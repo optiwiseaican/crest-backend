@@ -16,6 +16,7 @@ from ...hardware.thermal_printer import ThermalPrinter
 
 router = APIRouter()
 
+
 class CalibrationPoint(BaseModel):
     step: int
     buffer_name: str
@@ -30,8 +31,6 @@ class PrintCalibrationRequest(BaseModel):
     temperature: float
     slope_average: float
     points: List[CalibrationPoint]
-
-
 
 
 class StartCalibrationRequest(BaseModel):
@@ -214,18 +213,19 @@ def get_router(service: CalibrationService, get_current_user_dependency=None):
             }
 
         try:
-            # Format calibration data for printing
-            printer.print_bold()
-            printer.print_center("CALIBRATION REPORT")
-            printer.print_normal()
-            printer.print_line()
+            # Initialize printer
+            printer._write(b'\x1B\x40')  # ESC @ - Reset
+
+            # Header with bold and centered
+            printer.print_bold("CALIBRATION REPORT\n")
+            printer.print_separator_line('=', 32)
 
             # Header info
-            printer.print_text(f"Device: {request.device_id}")
-            printer.print_text(f"Mode: {request.mode.replace('_', '-').upper()}")
-            printer.print_text(f"Date: {request.timestamp[:16]}")
-            printer.print_text(f"Temperature: {request.temperature:.1f}°C")
-            printer.print_text(f"Slope: {request.slope_average:.1f}%")
+            printer._write(f"Device: {request.device_id}\n")
+            printer._write(f"Mode: {request.mode.replace('_', '-').upper()}\n")
+            printer._write(f"Date: {request.timestamp[:16]}\n")
+            printer._write(f"Temperature: {request.temperature:.1f}°C\n")
+            printer._write(f"Slope: {request.slope_average:.1f}%\n")
 
             # Slope status
             if 90 <= request.slope_average <= 110:
@@ -234,23 +234,21 @@ def get_router(service: CalibrationService, get_current_user_dependency=None):
                 status = "Below Standard"
             else:
                 status = "Above Standard"
-            printer.print_text(f"Status: {status}")
+            printer._write(f"Status: {status}\n")
 
-            printer.print_line()
+            printer.print_separator_line('-', 32)
 
             # Calibration points
-            printer.print_bold()
-            printer.print_text("CALIBRATION POINTS:")
-            printer.print_normal()
+            printer.print_bold("CALIBRATION POINTS:\n")
 
             for point in request.points:
-                printer.print_text(f"\nStep {point.step + 1}: {point.buffer_name}")
-                printer.print_text(f"  Voltage: {point.captured_voltage:.2f} mV")
-                printer.print_text(f"  Time: {point.datetime[11:19]}")
+                printer._write(f"\nStep {point.step + 1}: {point.buffer_name}\n")
+                printer._write(f"  Voltage: {point.captured_voltage:.2f} mV\n")
+                printer._write(f"  Time: {point.datetime[11:19]}\n")
 
-            printer.print_line()
-            printer.print_center("Thank you!")
-            printer.feed_lines(3)
+            printer.print_separator_line('=', 32)
+            printer.print_centered("Thank you!")
+            printer._feed_lines(3)
 
             return {
                 "printed": True,
