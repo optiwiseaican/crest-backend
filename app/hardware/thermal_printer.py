@@ -1,4 +1,29 @@
 # backend/app/hardware/thermal_printer.py
+"""
+Thermal Printer Module - USB & UART Support
+============================================
+
+IMPORTANT - USB PERMISSION FIX:
+If you get "Permission denied" error on /dev/usb/lp0, run these commands:
+
+Quick Fix (temporary):
+    sudo chmod 666 /dev/usb/lp0
+
+Permanent Fix (recommended):
+    sudo usermod -a -G lp $USER
+    sudo tee /etc/udev/rules.d/99-thermal-printer.rules > /dev/null << 'EOF'
+    KERNEL=="lp[0-9]*", SUBSYSTEM=="usb", MODE="0666", GROUP="lp"
+    EOF
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger
+
+Then logout/login or run: newgrp lp
+
+Verify:
+    ls -la /dev/usb/lp0  # Should show: crw-rw-rw-
+    groups               # Should include 'lp'
+"""
+
 import time
 import datetime
 import logging
@@ -54,6 +79,7 @@ class ThermalPrinter:
             return
 
         ports_to_try = [self.port] if self.port else self.POSSIBLE_PORTS
+        permission_error_found = False
 
         for port in ports_to_try:
             if not port:
@@ -95,11 +121,29 @@ class ThermalPrinter:
                 return
 
             except serial.SerialException as e:
-                logger.warning(f"Failed to connect on {port}: {e}")
+                error_msg = str(e)
+
+                # Check for permission error
+                if "Permission denied" in error_msg or "[Errno 13]" in error_msg:
+                    permission_error_found = True
+                    logger.warning(f"❌ Permission denied on {port}")
+                    logger.warning(f"   💡 Fix: sudo chmod 666 {port}")
+                    logger.warning(f"   💡 Or: sudo usermod -a -G lp $USER && newgrp lp")
+                else:
+                    logger.warning(f"Failed to connect on {port}: {e}")
                 continue
+
             except Exception as e:
                 logger.error(f"Unexpected error on {port}: {e}")
                 continue
+
+        # Show helpful message if permission errors were found
+        if permission_error_found:
+            logger.error("⚠️  USB PERMISSION ISSUE DETECTED!")
+            logger.error("Run these commands to fix USB printer permissions:")
+            logger.error("  sudo usermod -a -G lp $USER")
+            logger.error("  sudo chmod 666 /dev/usb/lp0")
+            logger.error("  newgrp lp")
 
         logger.error("❌ No thermal printer found on any port")
         self.printer = None
