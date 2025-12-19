@@ -83,9 +83,6 @@ class JsonStore:
             if not text.strip():
                 return self._defaults()
             data = json.loads(text)
-            # print(f"📖 Read from disk: {self.path}")
-            # print(f"  buffer_values_3pt: {data.get('buffer_values_3pt')}")
-            # print(f"  buffer_values_5pt: {data.get('buffer_values_5pt')}")
             return data
         except Exception as e:
             print(f"❌ Error reading JSON store from {self.path}: {e}")
@@ -108,9 +105,6 @@ class JsonStore:
             # Atomic rename
             tmp.replace(self.path)
 
-            # print(f"💾 Wrote to disk: {self.path}")
-            # print(f"  buffer_values_3pt: {data.get('buffer_values_3pt')}")
-            # print(f"  buffer_values_5pt: {data.get('buffer_values_5pt')}")
         except Exception as e:
             logger.error(f"Error writing JSON: {e}")
             print(f"❌ Error writing JSON: {e}")
@@ -136,4 +130,11 @@ class JsonStore:
             # Apply update
             self.data[key] = value
             # Write back
+            self._write_sync(self.data)
+
+    async def update_device_id(self, device_id: str) -> None:
+        """Update device ID in the store"""
+        async with self._lock:
+            self.data = self._read_sync()
+            self.data["device"] = device_id
             self._write_sync(self.data)

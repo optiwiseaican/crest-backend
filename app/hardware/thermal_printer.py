@@ -234,7 +234,7 @@ class ThermalPrinter:
             temperature: float,
             user_name: str,
     ) -> bool:
-        """Print pH log receipt"""
+        """Print pH log receipt with fixed degree symbol encoding"""
         if not self.is_available():
             logger.error("❌ Cannot print: Printer not available")
             return False
@@ -248,38 +248,38 @@ class ThermalPrinter:
 
             # Initialize printer
             self._write(b'\x1B\x40')  # ESC @ - Reset
-            time.sleep(0.2)
+            time.sleep(0.1)
 
-            # Build receipt lines
-            lines = [
-                "=" * 32,
-                f"Log ID      : {formatted_log_id}",
-                f"Timestamp   : {timestamp_str}",
-                f"Project     : {project_name}",
-                f"Sensor      : {sensor_name}",
-                f"pH Value    : {ph_value:.2f} pH",
-                "",
-                f"Temperature : {temperature:.1f}°C",
-                f"User        : {user_name}",
-                "",
-                "    Powered by: NxGen pHp DT+",
-                "=" * 32,
-                "",
-                "",
-                "",
-            ]
+            # ESC t n - Select character code table
+            # n=2 is usually PC850 (Multilingual), which supports the degree symbol
+            self._write(b'\x1B\x74\x02')
+            time.sleep(0.1)
 
-            # Write each line
-            for i, line in enumerate(lines):
-                success = self._write(line + '\n')
-                if not success:
-                    logger.error(f"Failed to write line {i + 1}")
-                    return False
-                logger.debug(f"Line {i + 1}/{len(lines)}: {line}")
+            # Build receipt header/body
+            self._write("=" * 32 + "\n")
+            self._write(f"Log ID      : {formatted_log_id}\n")
+            self._write(f"Timestamp   : {timestamp_str}\n")
+            self._write(f"Project     : {project_name}\n")
+            self._write(f"Sensor      : {sensor_name}\n")
+            self._write(f"pH Value    : {ph_value:.2f} pH\n")
+            self._write("\n")
 
-            # Extra feed for USB printers
+            # TEMPERATURE LINE FIX:
+            # We send the string up to the symbol, then the raw byte \xF8 (degree), then 'C'
+            self._write(f"Temperature : {temperature:.1f}".encode('ascii'))
+            self._write(b'\xF8')  # Raw byte for degree symbol in PC437/PC850
+            self._write(b'C\n')
+
+            self._write(f"User        : {user_name}\n")
+            self._write("\n")
+            self._write("    Powered by: NxGen pHp DT+\n")
+            self._write("=" * 32 + "\n")
+
+            # Final paper feed
+            self._feed_lines(3)
+
             if self.is_usb:
-                self._feed_lines(2)
+                self.file_handle.flush()
 
             logger.info(f"✅ Receipt printed successfully for log ID: {log_id}")
             return True

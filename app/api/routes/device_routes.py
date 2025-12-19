@@ -318,4 +318,54 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             "adc_available": real_sensors.get("ph", False) or sensors_connected.get("ph", False)
         }
 
+    @router.put("/device-id")
+    async def update_device_id(
+            request: dict,
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Update device ID in json store"""
+        device_id = request.get("device_id", "").strip()
+
+        if not device_id:
+            raise HTTPException(status_code=400, detail="Device ID cannot be empty")
+
+        if len(device_id) > 50:
+            raise HTTPException(status_code=400, detail="Device ID too long (max 50 characters)")
+
+        # Get old device ID for audit
+        old_state = store.get_all()
+        old_device_id = old_state.get("device", "")
+
+        # Update device ID in store
+        await store.update_device_id(device_id)
+
+        # Log audit trail
+        await AuditService.log_action(
+            db=db,
+            user_id=current_user["id"],
+            action="device_id_update",
+            entity_type="device",
+            entity_id=device_id,
+            old_value=old_device_id,
+            new_value=device_id,
+            status="success"
+        )
+
+        return {
+            "success": True,
+            "message": "Device ID updated successfully",
+            "device_id": device_id
+        }
+
+    @router.get("/device-id")
+    async def get_device_id(
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Get current device ID from json store"""
+        state = store.get_all()
+        return {
+            "device_id": state.get("device", "EPT2006")
+        }
+
     return router
