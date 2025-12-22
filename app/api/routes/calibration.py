@@ -244,7 +244,12 @@ def get_router(service: CalibrationService, get_current_user_dependency=None):
             printer._write(f"Device: {request.device_id}\n")
             printer._write(f"Mode: {request.mode.replace('_', '-').upper()}\n")
             printer._write(f"Date: {request.timestamp[:16]}\n")
-            printer._write(f"Temperature: {request.temperature:.1f}°C\n")
+            printer._write(f"Temperature: {request.temperature:.1f}".encode('ascii'))
+            # Send the raw byte \xF8 for the degree symbol
+            printer._write(b'\xF8')
+            # Send the 'C' and newline
+            printer._write(b'C\n')
+
             printer._write(f"Slope: {request.slope_average:.1f}%\n")
 
             # Slope status
