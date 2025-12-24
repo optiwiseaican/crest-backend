@@ -8,7 +8,7 @@
   "temp_vals": {
     "room": "25.0"
   },
-  "ts": 1764223751.797913,
+  "ts": 1766554191.230409,
   "calibration_active": true,
   "cal_mode": 5,
   "current_buffer_index": 0,
@@ -117,5 +117,6 @@
     10.01,
     12.0
   ],
-  "last_calibration_mode": "5_point"
+  "last_calibration_mode": "5_point",
+  "sensors": {}
 }

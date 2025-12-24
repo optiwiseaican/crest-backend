@@ -16,7 +16,7 @@ from .domain.calibration_engine import CalibrationEngine
 from .background import start_background_task, stop_background_task
 
 # Import routers
-from .api.routes import status as status_router, alert_routes
+from .api.routes import status as status_router, alert_routes, sensor_routes
 from .api.routes import calibration as calibration_router
 from .api.routes import ws as ws_router
 from .api.routes import auth_routes
@@ -107,6 +107,11 @@ def create_app() -> FastAPI:
     app.include_router(
         device_routes.get_router(store, get_current_user_dependency=get_current_user),
         tags=["devices"]
+    )
+
+    app.include_router(
+        sensor_routes.get_router(get_current_user_dependency=get_current_user),
+        tags=["sensors"]
     )
 
     app.include_router(

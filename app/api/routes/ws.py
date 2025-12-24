@@ -4,29 +4,13 @@ from ...infrastructure.database import get_db
 import aiosqlite
 import asyncio
 import logging
-import json
-from typing import Any, Dict
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
 
 
-def make_json_safe(obj: Any) -> Any:
-    """Convert any object to JSON-safe format"""
-    if obj is None:
-        return None
-    elif isinstance(obj, (str, int, float, bool)):
-        return obj
-    elif isinstance(obj, dict):
-        return {k: make_json_safe(v) for k, v in obj.items()}
-    elif isinstance(obj, (list, tuple)):
-        return [make_json_safe(item) for item in obj]
-    else:
-        return str(obj)
-
-
 def format_last_calibration(timestamp_value) -> str:
-    """Format last calibration timestamp to human readable format"""
+    """Format last calibration timestamp to human-readable format"""
     if not timestamp_value:
         return "Never"
 
@@ -67,9 +51,11 @@ def get_router(store: JsonStore) -> APIRouter:
             while True:
                 data = store.get_all()
 
+                # Get sensors data (multi-sensor support)
+                sensors = data.get("sensors", {})
+
                 # Count active sensors
-                sensors_connected = data.get("sensors_connected", {"ph": False, "ec": False, "do": False})
-                active_sensors = sum(1 for v in sensors_connected.values() if v)
+                active_sensors = sum(1 for s in sensors.values() if s.get("connection_status") == "connected")
 
                 # Get logs today count
                 today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
@@ -82,39 +68,13 @@ def get_router(store: JsonStore) -> APIRouter:
                 # Active alerts (placeholder)
                 active_alerts = 0
 
-                # Last calibration
-                last_cal_timestamp = data.get("last_calibration_timestamp")
-                last_calibration_text = format_last_calibration(last_cal_timestamp)
-
-                # ✅ Send complete data with all fields
+                # Send multi-sensor data
                 await websocket.send_json({
-                    "device": data.get("device", "EPT2006"),
-                    "status": data.get("status", "RUN"),
-                    "pH": data.get("pH", "0.00"),
-                    "temp": data.get("temp", "0.0"),
-                    "bat": data.get("bat", "0.0"),
-                    "adc": data.get("adc", {}),
-                    "voltage_mv": data.get("voltage_mv", 0.0),
-                    "slope_total": data.get("slope_total", 0.0),
-                    "calibration_active": data.get("calibration_active", False),
-                    "calibration_step": data.get("calibration_step"),
-                    "expected_buffer_ph": data.get("expected_buffer_ph"),
-                    "cal_mode": data.get("cal_mode", 5),
-                    "current_buffer_index": data.get("current_buffer_index", 0),
-                    "bufferValue": data.get("bufferValue", []),
-                    "phCalValue": data.get("phCalValue", []),
-                    "phCalCoeff": data.get("phCalCoeff", []),
-                    "buf_slope": data.get("buf_slope", []),
-                    "sensors_connected": sensors_connected,
-                    "data_source": data.get("data_source", "dummy"),
-                    "is_calibrated": data.get("calibration_completed", False),
-                    "last_calibration_timestamp": last_cal_timestamp,
-                    "ts": data.get("ts", 0),
-                    # ✅ FIX: Send as integers, not strings
+                    "sensors": sensors,
                     "active_sensors": active_sensors,
                     "logs_today": logs_today,
                     "active_alerts": active_alerts,
-                    "last_calibration": last_calibration_text,
+                    "ts": data.get("ts", 0),
                 })
 
                 await asyncio.sleep(0.2)

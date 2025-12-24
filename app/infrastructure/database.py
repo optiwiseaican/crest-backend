@@ -19,369 +19,188 @@ class Database:
         async with aiosqlite.connect(self.db_path) as db:
             # Users table with new fields
             await db.execute("""
-                             CREATE TABLE IF NOT EXISTS users
-                             (
-                                 id
-                                 INTEGER
-                                 PRIMARY
-                                 KEY
-                                 AUTOINCREMENT,
-                                 username
-                                 TEXT
-                                 UNIQUE
-                                 NOT
-                                 NULL,
-                                 email
-                                 TEXT
-                                 UNIQUE
-                                 NOT
-                                 NULL,
-                                 password_hash
-                                 TEXT
-                                 NOT
-                                 NULL,
-                                 role
-                                 TEXT
-                                 NOT
-                                 NULL
-                                 CHECK (
-                                 role
-                                 IN
-                             (
-                                 'admin',
-                                 'lab_tech',
-                                 'viewer'
-                             )),
-                                 full_name TEXT,
-                                 is_active BOOLEAN DEFAULT TRUE,
-                                 biometric_enrolled BOOLEAN DEFAULT FALSE,
-                                 biometric_data TEXT,
-                                 session_timeout INTEGER DEFAULT 3600,
-                                 created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                                 created_by INTEGER REFERENCES users
-                             (
-                                 id
-                             ),
-                                 last_login TIMESTAMP
-                                 )
-                             """)
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT UNIQUE NOT NULL,
+                    email TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('admin', 'lab_tech', 'viewer')),
+                    full_name TEXT,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    biometric_enrolled BOOLEAN DEFAULT FALSE,
+                    biometric_data TEXT,
+                    session_timeout INTEGER DEFAULT 3600,
+                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    created_by INTEGER REFERENCES users(id),
+                    last_login TIMESTAMP
+                )
+            """)
 
             # Module permissions table
             await db.execute("""
-                             CREATE TABLE IF NOT EXISTS module_permissions
-                             (
-                                 id
-                                 INTEGER
-                                 PRIMARY
-                                 KEY
-                                 AUTOINCREMENT,
-                                 role
-                                 TEXT
-                                 NOT
-                                 NULL,
-                                 module_name
-                                 TEXT
-                                 NOT
-                                 NULL,
-                                 access_level
-                                 TEXT
-                                 NOT
-                                 NULL
-                                 CHECK (
-                                 access_level
-                                 IN
-                             (
-                                 'full',
-                                 'read_only',
-                                 'no_access'
-                             )),
-                                 UNIQUE
-                             (
-                                 role,
-                                 module_name
-                             )
-                                 )
-                             """)
+                CREATE TABLE IF NOT EXISTS module_permissions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    role TEXT NOT NULL,
+                    module_name TEXT NOT NULL,
+                    access_level TEXT NOT NULL CHECK (access_level IN ('full', 'read_only', 'no_access')),
+                    UNIQUE(role, module_name)
+                )
+            """)
 
             # Sessions table
             await db.execute("""
-                             CREATE TABLE IF NOT EXISTS sessions
-                             (
-                                 id
-                                 INTEGER
-                                 PRIMARY
-                                 KEY
-                                 AUTOINCREMENT,
-                                 user_id
-                                 INTEGER
-                                 REFERENCES
-                                 users
-                             (
-                                 id
-                             ) ON DELETE CASCADE,
-                                 token TEXT UNIQUE NOT NULL,
-                                 ip_address TEXT,
-                                 user_agent TEXT,
-                                 created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                                 expires_at TIMESTAMP,
-                                 is_active BOOLEAN DEFAULT TRUE
-                                 )
-                             """)
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+                    token TEXT UNIQUE NOT NULL,
+                    ip_address TEXT,
+                    user_agent TEXT,
+                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    expires_at TIMESTAMP,
+                    is_active BOOLEAN DEFAULT TRUE
+                )
+            """)
 
-            # Calibrations table
+            # ============================================
+            # MULTI-SENSOR SUPPORT: Sensors table
+            # ============================================
             await db.execute("""
-                             CREATE TABLE IF NOT EXISTS calibrations
-                             (
-                                 id
-                                 INTEGER
-                                 PRIMARY
-                                 KEY
-                                 AUTOINCREMENT,
-                                 calibration_id
-                                 TEXT
-                                 UNIQUE
-                                 NOT
-                                 NULL,
-                                 device_id
-                                 TEXT
-                                 NOT
-                                 NULL,
-                                 mode
-                                 TEXT
-                                 NOT
-                                 NULL,
-                                 timestamp
-                                 TIMESTAMP
-                                 DEFAULT
-                                 (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                                 temperature
-                                 REAL,
-                                 slope_average
-                                 REAL,
-                                 status
-                                 TEXT
-                                 DEFAULT
-                                 'completed',
-                                 performed_by
-                                 INTEGER
-                                 REFERENCES
-                                 users
-                             (
-                                 id
-                             ),
-                                 notes TEXT
-                                 )
-                             """)
+                CREATE TABLE IF NOT EXISTS sensors (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sensor_id TEXT UNIQUE NOT NULL,
+                    sensor_type TEXT NOT NULL DEFAULT 'ph',
+                    friendly_name TEXT,
+
+                    hardware_port TEXT,
+                    adc_address TEXT,
+                    adc_channel INTEGER,
+
+                    calibration_fingerprint TEXT,
+                    last_calibration_id INTEGER,
+
+                    is_active BOOLEAN DEFAULT TRUE,
+                    connection_status TEXT DEFAULT 'disconnected',
+                    last_seen_at TIMESTAMP,
+
+                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    created_by INTEGER REFERENCES users(id),
+                    notes TEXT
+                )
+            """)
+
+            # Sensor mapping history table
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS sensor_mapping_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sensor_id TEXT NOT NULL,
+                    old_port TEXT,
+                    new_port TEXT,
+                    mapped_by INTEGER,
+                    mapped_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    reason TEXT,
+
+                    FOREIGN KEY (sensor_id) REFERENCES sensors(sensor_id),
+                    FOREIGN KEY (mapped_by) REFERENCES users(id)
+                )
+            """)
+
+            # Calibrations table (UPDATED: added sensor_id)
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS calibrations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    calibration_id TEXT UNIQUE NOT NULL,
+                    device_id TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    timestamp TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    temperature REAL,
+                    slope_average REAL,
+                    status TEXT DEFAULT 'completed',
+                    performed_by INTEGER REFERENCES users(id),
+                    sensor_id TEXT,
+                    phCalCoeff TEXT,
+                    notes TEXT,
+
+                    FOREIGN KEY (sensor_id) REFERENCES sensors(sensor_id)
+                )
+            """)
 
             # Calibration points
             await db.execute("""
-                             CREATE TABLE IF NOT EXISTS calibration_points
-                             (
-                                 id
-                                 INTEGER
-                                 PRIMARY
-                                 KEY
-                                 AUTOINCREMENT,
-                                 calibration_id
-                                 INTEGER
-                                 REFERENCES
-                                 calibrations
-                             (
-                                 id
-                             ) ON DELETE CASCADE,
-                                 step INTEGER NOT NULL,
-                                 buffer_ph REAL NOT NULL,
-                                 buffer_name TEXT NOT NULL,
-                                 captured_voltage REAL NOT NULL,
-                                 datetime TIMESTAMP NOT NULL,
-                                 UNIQUE
-                             (
-                                 calibration_id,
-                                 step
-                             )
-                                 )
-                             """)
+                CREATE TABLE IF NOT EXISTS calibration_points (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    calibration_id INTEGER REFERENCES calibrations(id) ON DELETE CASCADE,
+                    step INTEGER NOT NULL,
+                    buffer_ph REAL NOT NULL,
+                    buffer_name TEXT NOT NULL,
+                    captured_voltage REAL NOT NULL,
+                    datetime TIMESTAMP NOT NULL,
+                    UNIQUE(calibration_id, step)
+                )
+            """)
 
             # Audit logs
             await db.execute("""
-                             CREATE TABLE IF NOT EXISTS audit_logs
-                             (
-                                 id
-                                 INTEGER
-                                 PRIMARY
-                                 KEY
-                                 AUTOINCREMENT,
-                                 timestamp
-                                 TIMESTAMP
-                                 DEFAULT
-                                 (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                                 user_id
-                                 INTEGER
-                                 REFERENCES
-                                 users
-                             (
-                                 id
-                             ),
-                                 action TEXT NOT NULL,
-                                 entity_type TEXT,
-                                 entity_id TEXT,
-                                 old_value TEXT,
-                                 new_value TEXT,
-                                 ip_address TEXT,
-                                 user_agent TEXT,
-                                 status TEXT DEFAULT 'success',
-                                 error_message TEXT
-                                 )
-                             """)
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    user_id INTEGER REFERENCES users(id),
+                    action TEXT NOT NULL,
+                    entity_type TEXT,
+                    entity_id TEXT,
+                    old_value TEXT,
+                    new_value TEXT,
+                    ip_address TEXT,
+                    user_agent TEXT,
+                    status TEXT DEFAULT 'success',
+                    error_message TEXT
+                )
+            """)
 
-            # Temporary logs table
-            # Updated sections for database.py
-            # Add user_name column to both temporary_logs and all_logs tables
-
-            # For temporary_logs table
+            # Temporary logs table (UPDATED: added sensor_id)
             await db.execute("""
-                             CREATE TABLE IF NOT EXISTS temporary_logs
-                             (
-                                 id
-                                 INTEGER
-                                 PRIMARY
-                                 KEY
-                                 AUTOINCREMENT,
-                                 user_id
-                                 INTEGER
-                                 NOT
-                                 NULL,
-                                 user_name
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 date_time
-                                 TEXT
-                                 NOT
-                                 NULL,
-                                 ph
-                                 REAL
-                                 NOT
-                                 NULL,
-                                 temperature
-                                 REAL
-                                 NOT
-                                 NULL,
-                                 field1
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 field2
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 field3
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 custom_field_1
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 custom_field_2
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 mode
-                                 TEXT
-                                 NOT
-                                 NULL,
-                                 created_at
-                                 TIMESTAMP
-                                 DEFAULT (
-                                 STRFTIME
-                             (
-                                 '%Y-%m-%d %H:%M:%f',
-                                 'now',
-                                 'localtime'
-                             )),
-                                 FOREIGN KEY
-                             (
-                                 user_id
-                             ) REFERENCES users
-                             (
-                                 id
-                             ) ON DELETE CASCADE
-                                 )
-                             """)
+                CREATE TABLE IF NOT EXISTS temporary_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    user_name TEXT DEFAULT '',
+                    date_time TEXT NOT NULL,
+                    ph REAL NOT NULL,
+                    temperature REAL NOT NULL,
+                    field1 TEXT DEFAULT '',
+                    field2 TEXT DEFAULT '',
+                    field3 TEXT DEFAULT '',
+                    custom_field_1 TEXT DEFAULT '',
+                    custom_field_2 TEXT DEFAULT '',
+                    mode TEXT NOT NULL,
+                    sensor_id TEXT,
+                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
 
-            # For all_logs table
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                    FOREIGN KEY (sensor_id) REFERENCES sensors(sensor_id)
+                )
+            """)
+
+            # All logs table (UPDATED: added sensor_id)
             await db.execute("""
-                             CREATE TABLE IF NOT EXISTS all_logs
-                             (
-                                 id
-                                 INTEGER
-                                 PRIMARY
-                                 KEY
-                                 AUTOINCREMENT,
-                                 user_id
-                                 INTEGER
-                                 NOT
-                                 NULL,
-                                 user_name
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 date_time
-                                 TEXT
-                                 NOT
-                                 NULL,
-                                 ph
-                                 REAL
-                                 NOT
-                                 NULL,
-                                 temperature
-                                 REAL
-                                 NOT
-                                 NULL,
-                                 field1
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 field2
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 field3
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 custom_field_1
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 custom_field_2
-                                 TEXT
-                                 DEFAULT
-                                 '',
-                                 mode
-                                 TEXT
-                                 NOT
-                                 NULL,
-                                 created_at
-                                 TIMESTAMP
-                                 DEFAULT (
-                                 STRFTIME
-                             (
-                                 '%Y-%m-%d %H:%M:%f',
-                                 'now',
-                                 'localtime'
-                             )),
-                                 FOREIGN KEY
-                             (
-                                 user_id
-                             ) REFERENCES users
-                             (
-                                 id
-                             ) ON DELETE CASCADE
-                                 )
-                             """)
+                CREATE TABLE IF NOT EXISTS all_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL,
+                    user_name TEXT DEFAULT '',
+                    date_time TEXT NOT NULL,
+                    ph REAL NOT NULL,
+                    temperature REAL NOT NULL,
+                    field1 TEXT DEFAULT '',
+                    field2 TEXT DEFAULT '',
+                    field3 TEXT DEFAULT '',
+                    custom_field_1 TEXT DEFAULT '',
+                    custom_field_2 TEXT DEFAULT '',
+                    mode TEXT NOT NULL,
+                    sensor_id TEXT,
+                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
 
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                    FOREIGN KEY (sensor_id) REFERENCES sensors(sensor_id)
+                )
+            """)
 
             # Devices table
             await db.execute("""
@@ -410,93 +229,118 @@ class Database:
                     performed_by INTEGER,
                     timestamp TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
                     error_message TEXT,
+
                     FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE,
                     FOREIGN KEY (performed_by) REFERENCES users(id)
                 )
             """)
 
-            # Create indexes
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_calibrations_device ON calibrations(device_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_calibrations_performed_by ON calibrations(performed_by)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_temporary_logs_user_id ON temporary_logs(user_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_temporary_logs_date_time ON temporary_logs(date_time)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_all_logs_user_id ON all_logs(user_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_all_logs_date_time ON all_logs(date_time)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_devices_device_id ON devices(device_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(status)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_device_history_device_id ON device_connection_history(device_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_device_history_timestamp ON device_connection_history(timestamp)")
-
             # ============================================
-            # ALERT SYSTEM TABLES
+            # ALERT SYSTEM TABLES (UPDATED: added sensor_id)
             # ============================================
 
             # Alerts table - stores all system alerts
             await db.execute("""
-                        CREATE TABLE IF NOT EXISTS alerts (
-                            id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            sensor_type TEXT NOT NULL,
-                            alert_type TEXT NOT NULL,
-                            severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
-                            title TEXT NOT NULL,
-                            message TEXT NOT NULL,
-                            current_value REAL,
-                            threshold_value REAL,
-                            is_active BOOLEAN DEFAULT TRUE,
-                            acknowledged BOOLEAN DEFAULT FALSE,
-                            acknowledged_at TIMESTAMP,
-                            acknowledged_by INTEGER REFERENCES users(id),
-                            resolved_at TIMESTAMP,
-                            resolved_by INTEGER REFERENCES users(id),
-                            metadata TEXT,
-                            created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime'))
-                        )
-                    """)
+                CREATE TABLE IF NOT EXISTS alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sensor_type TEXT NOT NULL,
+                    alert_type TEXT NOT NULL,
+                    severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    current_value REAL,
+                    threshold_value REAL,
+                    is_active BOOLEAN DEFAULT TRUE,
+                    acknowledged BOOLEAN DEFAULT FALSE,
+                    acknowledged_at TIMESTAMP,
+                    acknowledged_by INTEGER REFERENCES users(id),
+                    resolved_at TIMESTAMP,
+                    resolved_by INTEGER REFERENCES users(id),
+                    metadata TEXT,
+                    sensor_id TEXT,
+                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+
+                    FOREIGN KEY (sensor_id) REFERENCES sensors(sensor_id)
+                )
+            """)
 
             # Alert settings table - stores threshold configurations
             await db.execute("""
-                        CREATE TABLE IF NOT EXISTS alert_settings (
-                            id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            sensor_type TEXT UNIQUE NOT NULL,
-                            mode TEXT NOT NULL CHECK (mode IN ('Min Only', 'Max Only', 'Both')),
-                            min_value REAL NOT NULL,
-                            max_value REAL NOT NULL,
-                            enabled BOOLEAN DEFAULT TRUE,
-                            severity TEXT NOT NULL CHECK (severity IN ('Info', 'Warning', 'Critical')),
-                            created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                            updated_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                            created_by INTEGER REFERENCES users(id),
-                            updated_by INTEGER REFERENCES users(id)
-                        )
-                    """)
+                CREATE TABLE IF NOT EXISTS alert_settings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sensor_type TEXT UNIQUE NOT NULL,
+                    mode TEXT NOT NULL CHECK (mode IN ('Min Only', 'Max Only', 'Both')),
+                    min_value REAL NOT NULL,
+                    max_value REAL NOT NULL,
+                    enabled BOOLEAN DEFAULT TRUE,
+                    severity TEXT NOT NULL CHECK (severity IN ('Info', 'Warning', 'Critical')),
+                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    updated_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    created_by INTEGER REFERENCES users(id),
+                    updated_by INTEGER REFERENCES users(id)
+                )
+            """)
 
-            # Create indexes for alerts
+            # ============================================
+            # CREATE INDEXES
+            # ============================================
+
+            # User indexes
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_users_username ON users(username)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)")
+
+            # Session indexes
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token)")
+
+            # Sensor indexes (NEW)
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_sensors_sensor_id ON sensors(sensor_id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_sensors_hardware_port ON sensors(hardware_port)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_sensors_type ON sensors(sensor_type)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_sensors_status ON sensors(connection_status)")
+
+            # Calibration indexes
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_calibrations_device ON calibrations(device_id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_calibrations_sensor_id ON calibrations(sensor_id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_calibrations_performed_by ON calibrations(performed_by)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_calibrations_timestamp ON calibrations(timestamp)")
+
+            # Audit log indexes
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp)")
+
+            # Log indexes (UPDATED: added sensor_id indexes)
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_temporary_logs_user_id ON temporary_logs(user_id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_temporary_logs_date_time ON temporary_logs(date_time)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_temporary_logs_sensor_id ON temporary_logs(sensor_id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_all_logs_user_id ON all_logs(user_id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_all_logs_date_time ON all_logs(date_time)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_all_logs_sensor_id ON all_logs(sensor_id)")
+
+            # Device indexes
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_devices_device_id ON devices(device_id)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(status)")
+            await db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_device_history_device_id ON device_connection_history(device_id)")
+            await db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_device_history_timestamp ON device_connection_history(timestamp)")
+
+            # Alert indexes (UPDATED: added sensor_id index)
             await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_sensor_type ON alerts(sensor_type)")
+            await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_sensor_id ON alerts(sensor_id)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_is_active ON alerts(is_active)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts(created_at)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_alert_settings_sensor_type ON alert_settings(sensor_type)")
 
-
-            # Seed default alert settings
-            await self._seed_default_alert_settings(db)
-
             await db.commit()
             logger.info("✅ Database initialized successfully")
+            logger.info("✅ Multi-sensor tables created successfully")
             logger.info("✅ Alert tables created successfully")
 
-            # Insert default module permissions
+            # Seed default data
+            await self._seed_default_alert_settings(db)
             await self._create_default_permissions(db)
-
-            # Create default admin if no users exist
             await self._create_default_admin(db)
-
-            # Seed default devices
             await self._seed_devices(db)
 
     async def _seed_default_alert_settings(self, db: aiosqlite.Connection):
@@ -551,10 +395,9 @@ class Database:
 
         for role, module, access in permissions:
             await db.execute("""
-                             INSERT
-                             OR IGNORE INTO module_permissions (role, module_name, access_level)
+                INSERT OR IGNORE INTO module_permissions (role, module_name, access_level)
                 VALUES (?, ?, ?)
-                             """, (role, module, access))
+            """, (role, module, access))
 
         await db.commit()
         logger.info("✅ Default permissions created")
@@ -569,12 +412,9 @@ class Database:
             default_password = bcrypt.hash("admin123")
 
             await db.execute("""
-                             INSERT INTO users (username, email, password_hash, role, full_name, is_active,
-                                                session_timeout)
-                             VALUES (?, ?, ?, ?, ?, ?, ?)
-                             """,
-                             ("admin", "admin@electrolab.com", default_password, "admin", "System Administrator", True,
-                              3600))
+                INSERT INTO users (username, email, password_hash, role, full_name, is_active, session_timeout)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, ("admin", "admin@electrolab.com", default_password, "admin", "System Administrator", True, 3600))
 
             await db.commit()
             logger.warning("⚠️ Default admin user created: username='admin', password='admin123' - CHANGE THIS!")
@@ -596,10 +436,9 @@ class Database:
 
             for device in devices:
                 await db.execute("""
-                                 INSERT INTO devices (device_id, name, type, connection_type, status, firmware_version,
-                                                      battery_level)
-                                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                                 """, device)
+                    INSERT INTO devices (device_id, name, type, connection_type, status, firmware_version, battery_level)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, device)
 
             await db.commit()
             logger.info("✅ Default devices seeded")
