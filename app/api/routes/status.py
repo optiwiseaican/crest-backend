@@ -54,8 +54,29 @@ def get_router(store: JsonStore) -> APIRouter:
         """Get system status including multi-sensor data"""
         data = store.get_all()
 
+        # Ensure 5 sensors exist in database
+        from ...background import ensure_five_sensors_exist
+        await ensure_five_sensors_exist(db)
+
         # Get multi-sensor data
         sensors_data = await store.get_all_sensors()
+        
+        # Ensure all 5 sensors are in the response (even if not read yet)
+        for i in range(1, 6):
+            sensor_id = f"PH-{str(i).zfill(3)}"
+            if sensor_id not in sensors_data:
+                # Initialize with 0 values if not yet read
+                sensors_data[sensor_id] = {
+                    "sensor_id": sensor_id,
+                    "pH": "0.00",
+                    "voltage_mv": 0.0,
+                    "temp": "0.0",
+                    "status": "OFFLINE",
+                    "connection_status": "offline",
+                    "data_source": "not_initialized",
+                    "is_calibrated": False,
+                    "calibration_active": False
+                }
 
         # Count active sensors (connected)
         active_sensors = sum(
