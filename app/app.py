@@ -24,6 +24,7 @@ from .api.routes import audit_routes
 from .api.routes import calibration_history_routes_db
 from .api.routes import log_routes
 from .api.routes import device_routes
+from .api.routes import sensor_routes  # NEW: Multi-sensor routes
 from .hardware.thermal_printer import get_printer
 
 
@@ -77,7 +78,7 @@ def create_app() -> FastAPI:
             print("⚠️ Thermal printer not found (logs will still save)")
 
         bg = start_background_task(store=store, service=service)
-        print("✅ Background task started")
+        print("✅ Background task started (multi-sensor mode)")
 
         yield
 
@@ -87,9 +88,9 @@ def create_app() -> FastAPI:
         print("✅ Background task stopped")
 
     app = FastAPI(
-        title="CREST pH Backend – Calibration System with Authentication",
-        description="Backend API for CREST pH sensor with user authentication and audit trail",
-        version="2.0.0",
+        title="CREST pH Backend – Multi-Sensor Calibration System",
+        description="Backend API for CREST pH sensor with multi-sensor support, authentication and audit trail",
+        version="3.0.0",  # Version bump for multi-sensor
         lifespan=lifespan
     )
 
@@ -101,6 +102,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # Register routers
     app.include_router(auth_routes.get_router(), tags=["authentication"])
     app.include_router(status_router.get_router(store), tags=["status"])
 
@@ -109,10 +111,17 @@ def create_app() -> FastAPI:
         tags=["devices"]
     )
 
+    # NEW: Multi-sensor routes
+    app.include_router(
+        sensor_routes.get_router(get_current_user_dependency=get_current_user),
+        tags=["sensors"]
+    )
+
     app.include_router(
         calibration_router.get_router(service, get_current_user_dependency=get_current_user),
         tags=["calibration"]
     )
+
     app.include_router(ws_router.get_router(store), tags=["websocket"])
 
     app.include_router(
@@ -120,10 +129,12 @@ def create_app() -> FastAPI:
         prefix="/api",
         tags=["audit"]
     )
+
     app.include_router(
         calibration_history_routes_db.get_router(get_current_user_dependency=get_current_user),
         tags=["calibration_history"]
     )
+
     app.include_router(
         log_routes.get_router(get_current_user),
         tags=["logs"]
@@ -137,23 +148,35 @@ def create_app() -> FastAPI:
     @app.get("/")
     async def root():
         return {
-            "message": "CREST Backend API v2.0",
+            "message": "CREST Backend API v3.0 - Multi-Sensor Edition",
             "features": [
+                "Multi-Sensor pH Monitoring (3-5 sensors)",
+                "Auto-Detection & Sensor Registry",
+                "Per-Sensor Calibration",
+                "Separate Data Logs per Sensor",
                 "User Authentication (Super Admin, Admin, Operator)",
                 "Audit Trail",
                 "Calibration History",
                 "WebSocket Real-time Data",
                 "Role-based Access Control",
-                "Log Management"
+                "Thermal Printer Support"
             ],
             "endpoints": {
                 "auth": "/api/auth/*",
+                "sensors": "/api/sensors/*",  # NEW
                 "calibration": "/api/calibration/*",
                 "audit": "/api/audit/*",
                 "logs": "/api/logs/*",
                 "status": "/api/status",
                 "docs": "/docs"
-            }
+            },
+            "new_in_v3": [
+                "Multiple pH sensors support (PH-001, PH-002, ...)",
+                "Hardware auto-detection",
+                "Per-sensor calibration coefficients",
+                "Sensor-specific data filtering",
+                "Sensor remapping capabilities"
+            ]
         }
 
     return app

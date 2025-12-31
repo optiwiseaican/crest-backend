@@ -1,5 +1,5 @@
 """
-Alert Service - Business logic for alert management
+Alert Service - Business logic for alert management with multi-sensor support
 """
 import aiosqlite
 from datetime import datetime, timedelta
@@ -12,15 +12,16 @@ class AlertService:
         self.db = db
 
     async def create_alert(
-        self,
-        sensor_type: str,
-        alert_type: str,
-        severity: str,
-        title: str,
-        message: str,
-        current_value: float,
-        threshold_value: Optional[float] = None,
-        metadata: Optional[dict] = None
+            self,
+            sensor_type: str,
+            alert_type: str,
+            severity: str,
+            title: str,
+            message: str,
+            current_value: float,
+            threshold_value: Optional[float] = None,
+            metadata: Optional[dict] = None,
+            sensor_id: Optional[str] = None  # NEW: Link alert to specific sensor
     ) -> int:
         """Create a new alert"""
         metadata_json = json.dumps(metadata) if metadata else None
@@ -28,21 +29,22 @@ class AlertService:
         cursor = await self.db.execute("""
             INSERT INTO alerts (
                 sensor_type, alert_type, severity, title, message,
-                current_value, threshold_value, metadata
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                current_value, threshold_value, metadata, sensor_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             sensor_type, alert_type, severity, title, message,
-            current_value, threshold_value, metadata_json
+            current_value, threshold_value, metadata_json, sensor_id
         ))
 
         await self.db.commit()
         return cursor.lastrowid
 
     async def get_alerts(
-        self,
-        active_only: Optional[bool] = None,
-        severity: Optional[str] = None,
-        limit: int = 50
+            self,
+            active_only: Optional[bool] = None,
+            severity: Optional[str] = None,
+            sensor_id: Optional[str] = None,  # NEW: Filter by sensor
+            limit: int = 50
     ) -> List[Dict[str, Any]]:
         """Get alerts with optional filters"""
         query = "SELECT * FROM alerts WHERE 1=1"
@@ -55,6 +57,10 @@ class AlertService:
         if severity:
             query += " AND severity = ?"
             params.append(severity)
+
+        if sensor_id:
+            query += " AND sensor_id = ?"
+            params.append(sensor_id)
 
         query += " ORDER BY created_at DESC LIMIT ?"
         params.append(limit)
@@ -75,12 +81,18 @@ class AlertService:
 
         return alerts
 
-    async def get_active_alert_count(self) -> int:
-        """Get count of active alerts"""
-        cursor = await self.db.execute(
-            "SELECT COUNT(*) FROM alerts WHERE is_active = ?",
-            (True,)
-        )
+    async def get_active_alert_count(self, sensor_id: Optional[str] = None) -> int:
+        """Get count of active alerts, optionally filtered by sensor"""
+        if sensor_id:
+            cursor = await self.db.execute(
+                "SELECT COUNT(*) FROM alerts WHERE is_active = ? AND sensor_id = ?",
+                (True, sensor_id)
+            )
+        else:
+            cursor = await self.db.execute(
+                "SELECT COUNT(*) FROM alerts WHERE is_active = ?",
+                (True,)
+            )
         result = await cursor.fetchone()
         return result[0] if result else 0
 
@@ -205,59 +217,71 @@ class AlertService:
 
         await self.db.commit()
 
-    async def get_alert_history(self, days: int = 7) -> List[Dict[str, Any]]:
+    async def get_alert_history(
+            self,
+            days: int = 7,
+            sensor_id: Optional[str] = None  # NEW: Filter by sensor
+    ) -> List[Dict[str, Any]]:
         """Get alert history for the past N days"""
         start_date = datetime.now() - timedelta(days=days)
 
-        cursor = await self.db.execute("""
-            SELECT * FROM alerts
-            WHERE created_at >= ?
-            ORDER BY created_at DESC
-        """, (start_date.strftime('%Y-%m-%d %H:%M:%S'),))
+        if sensor_id:
+            cursor = await self.db.execute("""
+                SELECT * FROM alerts
+                WHERE created_at >= ? AND sensor_id = ?
+                ORDER BY created_at DESC
+            """, (start_date.strftime('%Y-%m-%d %H:%M:%S'), sensor_id))
+        else:
+            cursor = await self.db.execute("""
+                SELECT * FROM alerts
+                WHERE created_at >= ?
+                ORDER BY created_at DESC
+            """, (start_date.strftime('%Y-%m-%d %H:%M:%S'),))
 
         rows = await cursor.fetchall()
         return [dict(row) for row in rows]
 
-    async def get_alert_statistics(self) -> Dict[str, Any]:
-        """Get alert statistics"""
+    async def get_alert_statistics(self, sensor_id: Optional[str] = None) -> Dict[str, Any]:
+        """Get alert statistics, optionally filtered by sensor"""
+        where_clause = f"WHERE sensor_id = '{sensor_id}'" if sensor_id else ""
+
         # Total alerts
-        cursor = await self.db.execute("SELECT COUNT(*) FROM alerts")
+        cursor = await self.db.execute(f"SELECT COUNT(*) FROM alerts {where_clause}")
         total = (await cursor.fetchone())[0]
 
         # Active alerts
-        cursor = await self.db.execute(
-            "SELECT COUNT(*) FROM alerts WHERE is_active = ?",
-            (True,)
-        )
+        active_where = f"WHERE is_active = 1 AND sensor_id = '{sensor_id}'" if sensor_id else "WHERE is_active = 1"
+        cursor = await self.db.execute(f"SELECT COUNT(*) FROM alerts {active_where}")
         active = (await cursor.fetchone())[0]
 
         # By severity
-        cursor = await self.db.execute("""
+        cursor = await self.db.execute(f"""
             SELECT severity, COUNT(*) as count
             FROM alerts
-            WHERE is_active = ?
+            {active_where}
             GROUP BY severity
-        """, (True,))
+        """)
         severity_counts = {row[0]: row[1] for row in await cursor.fetchall()}
 
         # By sensor type
-        cursor = await self.db.execute("""
+        cursor = await self.db.execute(f"""
             SELECT sensor_type, COUNT(*) as count
             FROM alerts
-            WHERE is_active = ?
+            {active_where}
             GROUP BY sensor_type
-        """, (True,))
+        """)
         sensor_counts = {row[0]: row[1] for row in await cursor.fetchall()}
 
         # Alerts in last 24 hours
         yesterday = datetime.now() - timedelta(days=1)
-        cursor = await self.db.execute("""
-            SELECT COUNT(*) FROM alerts
-            WHERE created_at >= ?
-        """, (yesterday.strftime('%Y-%m-%d %H:%M:%S'),))
+        day_where = f"WHERE created_at >= ? AND sensor_id = ?" if sensor_id else "WHERE created_at >= ?"
+        params = (yesterday.strftime('%Y-%m-%d %H:%M:%S'), sensor_id) if sensor_id else (
+            yesterday.strftime('%Y-%m-%d %H:%M:%S'),)
+
+        cursor = await self.db.execute(f"SELECT COUNT(*) FROM alerts {day_where}", params)
         last_24h = (await cursor.fetchone())[0]
 
-        return {
+        result = {
             "total_alerts": total,
             "active_alerts": active,
             "resolved_alerts": total - active,
@@ -266,8 +290,19 @@ class AlertService:
             "last_24_hours": last_24h
         }
 
+        if sensor_id:
+            result["sensor_id"] = sensor_id
+
+        return result
+
     # Alert checking logic (called from background task)
-    async def check_thresholds(self, sensor_type: str, current_value: float, temperature: float) -> None:
+    async def check_thresholds(
+            self,
+            sensor_type: str,
+            current_value: float,
+            temperature: float,
+            sensor_id: Optional[str] = None  # NEW: Associate alert with sensor
+    ) -> None:
         """Check if current value exceeds thresholds and create alerts"""
         settings = await self.get_sensor_alert_settings(sensor_type)
 
@@ -303,20 +338,30 @@ class AlertService:
                 threshold_value = max_val
 
         if should_alert:
-            # Check if similar alert already exists and is active
-            cursor = await self.db.execute("""
-                SELECT id FROM alerts
-                WHERE sensor_type = ?
-                AND alert_type = ?
-                AND is_active = ?
-                AND created_at > datetime('now', '-5 minutes')
-            """, (sensor_type, alert_type, True))
+            # Check if similar alert already exists and is active for this sensor
+            if sensor_id:
+                cursor = await self.db.execute("""
+                    SELECT id FROM alerts
+                    WHERE sensor_type = ?
+                    AND alert_type = ?
+                    AND is_active = ?
+                    AND sensor_id = ?
+                    AND created_at > datetime('now', '-5 minutes')
+                """, (sensor_type, alert_type, True, sensor_id))
+            else:
+                cursor = await self.db.execute("""
+                    SELECT id FROM alerts
+                    WHERE sensor_type = ?
+                    AND alert_type = ?
+                    AND is_active = ?
+                    AND created_at > datetime('now', '-5 minutes')
+                """, (sensor_type, alert_type, True))
 
             existing = await cursor.fetchone()
 
             # Only create alert if no similar active alert exists in last 5 minutes
             if not existing:
-                title = self._generate_alert_title(sensor_type, alert_type, severity)
+                title = self._generate_alert_title(sensor_type, alert_type, severity, sensor_id)
                 message = self._generate_alert_message(
                     sensor_type, current_value, threshold_value, alert_type
                 )
@@ -329,29 +374,39 @@ class AlertService:
                     message=message,
                     current_value=current_value,
                     threshold_value=threshold_value,
+                    sensor_id=sensor_id,
                     metadata={
                         'temperature': temperature,
                         'mode': mode
                     }
                 )
 
-    def _generate_alert_title(self, sensor_type: str, alert_type: str, severity: str) -> str:
+    def _generate_alert_title(
+            self,
+            sensor_type: str,
+            alert_type: str,
+            severity: str,
+            sensor_id: Optional[str] = None
+    ) -> str:
         """Generate alert title"""
         sensor_name = sensor_type.upper() if sensor_type != 'temperature' else 'Temperature'
 
+        # Add sensor ID to title if provided
+        sensor_prefix = f"[{sensor_id}] " if sensor_id else ""
+
         if alert_type == 'above_maximum':
-            return f"{sensor_name} value exceeds maximum threshold"
+            return f"{sensor_prefix}{sensor_name} value exceeds maximum threshold"
         elif alert_type == 'below_minimum':
-            return f"{sensor_name} value below minimum threshold"
+            return f"{sensor_prefix}{sensor_name} value below minimum threshold"
         else:
-            return f"{sensor_name} threshold alert"
+            return f"{sensor_prefix}{sensor_name} threshold alert"
 
     def _generate_alert_message(
-        self,
-        sensor_type: str,
-        current_value: float,
-        threshold_value: float,
-        alert_type: str
+            self,
+            sensor_type: str,
+            current_value: float,
+            threshold_value: float,
+            alert_type: str
     ) -> str:
         """Generate alert message"""
         unit = 'pH' if sensor_type == 'ph' else '°C'

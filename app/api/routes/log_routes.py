@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from pydantic import BaseModel
 from datetime import datetime
+from typing import Optional
 import aiosqlite
 import csv
 import io
@@ -30,6 +31,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
     @router.post("/create-and-print")
     async def create_log_and_print(
             request: CreateLogRequest,
+            sensor_id: str = Query(..., description="Sensor ID (e.g., PH-001)"),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
@@ -45,29 +47,42 @@ def get_router(get_current_user_dependency) -> APIRouter:
             cursor = await db.execute("""
                 INSERT INTO temporary_logs (user_id, user_name, date_time, ph, temperature,
                                           field1, field2, field3,
-                                          custom_field_1, custom_field_2, mode)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                          custom_field_1, custom_field_2, mode, sensor_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 current_user["id"], user_name, date_time, request.ph, request.temperature,
                 request.field1, request.field2, request.field3,
-                request.custom_field_1, request.custom_field_2, request.mode
+                request.custom_field_1, request.custom_field_2, request.mode, sensor_id
             ))
             temp_id = cursor.lastrowid
 
             cursor = await db.execute("""
                 INSERT INTO all_logs (user_id, user_name, date_time, ph, temperature,
                                     field1, field2, field3,
-                                    custom_field_1, custom_field_2, mode)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    custom_field_1, custom_field_2, mode, sensor_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 current_user["id"], user_name, date_time, request.ph, request.temperature,
                 request.field1, request.field2, request.field3,
-                request.custom_field_1, request.custom_field_2, request.mode
+                request.custom_field_1, request.custom_field_2, request.mode, sensor_id
             ))
 
             await db.commit()
 
-            # 2. Print receipt
+            # 2. Get sensor friendly name for receipt
+            sensor_name = f"pH Sensor {sensor_id}"
+            try:
+                cursor = await db.execute(
+                    "SELECT friendly_name FROM sensors WHERE sensor_id = ?",
+                    (sensor_id,)
+                )
+                row = await cursor.fetchone()
+                if row and row[0]:
+                    sensor_name = f"{row[0]} ({sensor_id})"
+            except Exception as e:
+                logger.debug(f"Could not fetch sensor name: {e}")
+
+            # 3. Print receipt
             printer = get_printer()
             printed = False
 
@@ -77,26 +92,26 @@ def get_router(get_current_user_dependency) -> APIRouter:
                         timestamp=datetime.now(),
                         project_name=request.field1 or "Lab Measurement",
                         log_id=temp_id,
-                        sensor_name="pH Sensor",
+                        sensor_name=sensor_name,
                         ph_value=request.ph,
                         temperature=request.temperature,
                         user_name=user_name,
                     )
-                    logger.info(f"✅ Receipt printed for log ID {temp_id}")
+                    logger.info(f"✅ Receipt printed for log ID {temp_id} (Sensor: {sensor_id})")
                 except Exception as print_error:
                     logger.error(f"❌ Print failed: {print_error}")
                     printed = False
             else:
                 logger.warning("⚠️ Printer not available - log saved but not printed")
 
-            # 3. Audit log
+            # 4. Audit log
             await AuditService.log_action(
                 db=db,
                 user_id=current_user["id"],
                 action="log_create_and_print",
                 entity_type="log",
-                entity_id=str(temp_id),
-                new_value=f"pH: {request.ph}, Temp: {request.temperature}, Printed: {printed}",
+                entity_id=f"{sensor_id}:{temp_id}",
+                new_value=f"Sensor: {sensor_id}, pH: {request.ph}, Temp: {request.temperature}, Printed: {printed}",
                 status="success"
             )
 
@@ -115,7 +130,8 @@ def get_router(get_current_user_dependency) -> APIRouter:
                     "field3": request.field3,
                     "custom_field_1": request.custom_field_1,
                     "custom_field_2": request.custom_field_2,
-                    "mode": request.mode
+                    "mode": request.mode,
+                    "sensor_id": sensor_id
                 },
                 "printed": printed
             }
@@ -138,6 +154,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
     @router.post("")
     async def create_log(
             request: CreateLogRequest,
+            sensor_id: str = Query(..., description="Sensor ID (e.g., PH-001)"),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
@@ -149,24 +166,24 @@ def get_router(get_current_user_dependency) -> APIRouter:
             cursor = await db.execute("""
                 INSERT INTO temporary_logs (user_id, user_name, date_time, ph, temperature,
                                           field1, field2, field3,
-                                          custom_field_1, custom_field_2, mode)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                          custom_field_1, custom_field_2, mode, sensor_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 current_user["id"], user_name, date_time, request.ph, request.temperature,
                 request.field1, request.field2, request.field3,
-                request.custom_field_1, request.custom_field_2, request.mode
+                request.custom_field_1, request.custom_field_2, request.mode, sensor_id
             ))
             temp_id = cursor.lastrowid
 
             cursor = await db.execute("""
                 INSERT INTO all_logs (user_id, user_name, date_time, ph, temperature,
                                     field1, field2, field3,
-                                    custom_field_1, custom_field_2, mode)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    custom_field_1, custom_field_2, mode, sensor_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 current_user["id"], user_name, date_time, request.ph, request.temperature,
                 request.field1, request.field2, request.field3,
-                request.custom_field_1, request.custom_field_2, request.mode
+                request.custom_field_1, request.custom_field_2, request.mode, sensor_id
             ))
 
             await db.commit()
@@ -176,8 +193,8 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 user_id=current_user["id"],
                 action="log_create",
                 entity_type="log",
-                entity_id=str(temp_id),
-                new_value=f"pH: {request.ph}, Temp: {request.temperature}",
+                entity_id=f"{sensor_id}:{temp_id}",
+                new_value=f"Sensor: {sensor_id}, pH: {request.ph}, Temp: {request.temperature}",
                 status="success"
             )
 
@@ -196,7 +213,8 @@ def get_router(get_current_user_dependency) -> APIRouter:
                     "field3": request.field3,
                     "custom_field_1": request.custom_field_1,
                     "custom_field_2": request.custom_field_2,
-                    "mode": request.mode
+                    "mode": request.mode,
+                    "sensor_id": sensor_id
                 }
             }
 
@@ -219,23 +237,30 @@ def get_router(get_current_user_dependency) -> APIRouter:
     async def get_temporary_logs(
             limit: int = Query(100, ge=1, le=1000),
             offset: int = Query(0, ge=0),
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        """Get temporary logs (with role-based filtering)"""
-        user_filter = ""
+        """Get temporary logs (with role-based and sensor filtering)"""
+        where_clauses = []
         params = []
 
         if current_user["role"] == "operator":
-            user_filter = "WHERE user_id = ?"
+            where_clauses.append("user_id = ?")
             params.append(current_user["id"])
+
+        if sensor_id:
+            where_clauses.append("sensor_id = ?")
+            params.append(sensor_id)
+
+        where_clause = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
         query = f"""
             SELECT id, user_id, user_name, date_time, ph, temperature,
                    field1, field2, field3,
-                   custom_field_1, custom_field_2, mode
+                   custom_field_1, custom_field_2, mode, sensor_id
             FROM temporary_logs
-            {user_filter}
+            {where_clause}
             ORDER BY date_time DESC
             LIMIT ? OFFSET ?
         """
@@ -258,7 +283,8 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 "field3": row[8],
                 "custom_field_1": row[9],
                 "custom_field_2": row[10],
-                "mode": row[11]
+                "mode": row[11],
+                "sensor_id": row[12] if len(row) > 12 else None
             })
 
         return {"logs": logs, "count": len(logs)}
@@ -267,23 +293,30 @@ def get_router(get_current_user_dependency) -> APIRouter:
     async def get_all_logs(
             limit: int = Query(100, ge=1, le=1000),
             offset: int = Query(0, ge=0),
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        """Get all logs (with role-based filtering)"""
-        user_filter = ""
+        """Get all logs (with role-based and sensor filtering)"""
+        where_clauses = []
         params = []
 
         if current_user["role"] == "operator":
-            user_filter = "WHERE user_id = ?"
+            where_clauses.append("user_id = ?")
             params.append(current_user["id"])
+
+        if sensor_id:
+            where_clauses.append("sensor_id = ?")
+            params.append(sensor_id)
+
+        where_clause = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
         query = f"""
             SELECT id, user_id, user_name, date_time, ph, temperature,
                    field1, field2, field3,
-                   custom_field_1, custom_field_2, mode
+                   custom_field_1, custom_field_2, mode, sensor_id
             FROM all_logs
-            {user_filter}
+            {where_clause}
             ORDER BY date_time DESC
             LIMIT ? OFFSET ?
         """
@@ -306,238 +339,213 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 "field3": row[8],
                 "custom_field_1": row[9],
                 "custom_field_2": row[10],
-                "mode": row[11]
+                "mode": row[11],
+                "sensor_id": row[12] if len(row) > 12 else None
             })
 
         return {"logs": logs, "count": len(logs)}
 
     @router.get("/date-range")
     async def get_logs_by_date_range(
-            start_date: str = Query(..., description="Start date in ISO format (YYYY-MM-DD)"),
-            end_date: str = Query(..., description="End date in ISO format (YYYY-MM-DD)"),
-            limit: int = Query(1000, ge=1, le=10000),
+            start_date: str = Query(..., description="Start date (YYYY-MM-DD)"),
+            end_date: str = Query(..., description="End date (YYYY-MM-DD)"),
+            limit: int = Query(10000, ge=1, le=10000),
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        """Get logs within a specific date range from all_logs table"""
-        try:
-            start_datetime = datetime.fromisoformat(start_date).replace(hour=0, minute=0, second=0)
-            end_datetime = datetime.fromisoformat(end_date).replace(hour=23, minute=59, second=59)
+        """Get logs within a date range"""
+        where_clauses = ["date_time >= ?", "date_time <= ?"]
+        params = [start_date, end_date + " 23:59:59"]
 
-            user_filter = ""
-            params = [start_datetime.isoformat(), end_datetime.isoformat()]
+        if current_user["role"] == "operator":
+            where_clauses.append("user_id = ?")
+            params.append(current_user["id"])
 
-            if current_user["role"] == "operator":
-                user_filter = "AND user_id = ?"
-                params.append(current_user["id"])
+        if sensor_id:
+            where_clauses.append("sensor_id = ?")
+            params.append(sensor_id)
 
-            query = f"""
-                SELECT id, user_id, user_name, date_time, ph, temperature,
-                       field1, field2, field3,
-                       custom_field_1, custom_field_2, mode
-                FROM all_logs
-                WHERE date_time >= ? AND date_time <= ?
-                {user_filter}
-                ORDER BY date_time DESC
-                LIMIT ?
-            """
-            params.append(limit)
+        where_clause = f"WHERE {' AND '.join(where_clauses)}"
 
-            cursor = await db.execute(query, tuple(params))
-            rows = await cursor.fetchall()
+        query = f"""
+            SELECT id, user_id, user_name, date_time, ph, temperature,
+                   field1, field2, field3,
+                   custom_field_1, custom_field_2, mode, sensor_id
+            FROM all_logs
+            {where_clause}
+            ORDER BY date_time DESC
+            LIMIT ?
+        """
+        params.append(limit)
 
-            logs = []
-            for row in rows:
-                logs.append({
-                    "id": row[0],
-                    "user_id": row[1],
-                    "user_name": row[2],
-                    "date_time": row[3],
-                    "ph": row[4],
-                    "temperature": row[5],
-                    "field1": row[6],
-                    "field2": row[7],
-                    "field3": row[8],
-                    "custom_field_1": row[9],
-                    "custom_field_2": row[10],
-                    "mode": row[11]
-                })
+        cursor = await db.execute(query, tuple(params))
+        rows = await cursor.fetchall()
 
-            await AuditService.log_action(
-                db=db,
-                user_id=current_user["id"],
-                action="logs_query_date_range",
-                entity_type="log",
-                new_value=f"Queried logs from {start_date} to {end_date}, found {len(logs)} entries",
-                status="success"
-            )
+        logs = []
+        for row in rows:
+            logs.append({
+                "id": row[0],
+                "user_id": row[1],
+                "user_name": row[2],
+                "date_time": row[3],
+                "ph": row[4],
+                "temperature": row[5],
+                "field1": row[6],
+                "field2": row[7],
+                "field3": row[8],
+                "custom_field_1": row[9],
+                "custom_field_2": row[10],
+                "mode": row[11],
+                "sensor_id": row[12] if len(row) > 12 else None
+            })
 
-            return {
-                "logs": logs,
-                "count": len(logs),
-                "start_date": start_date,
-                "end_date": end_date
-            }
-
-        except ValueError as e:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid date format. Use ISO format (YYYY-MM-DD): {str(e)}"
-            )
-        except Exception as e:
-            logger.error(f"❌ Error in date range query: {e}", exc_info=True)
-            await AuditService.log_action(
-                db=db,
-                user_id=current_user["id"],
-                action="logs_query_date_range",
-                entity_type="log",
-                status="failed",
-                error_message=str(e)
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to query logs: {str(e)}"
-            )
+        return {"logs": logs, "count": len(logs)}
 
     @router.delete("/temporary")
     async def clear_temporary_logs(
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID (clears only this sensor's logs)"),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        """Clear temporary logs (with role-based filtering)"""
-        try:
-            user_filter = ""
-            params = []
+        """Clear temporary logs"""
+        where_clauses = []
+        params = []
 
-            if current_user["role"] == "operator":
-                user_filter = "WHERE user_id = ?"
-                params.append(current_user["id"])
+        if current_user["role"] == "operator":
+            where_clauses.append("user_id = ?")
+            params.append(current_user["id"])
 
-            count_query = f"SELECT COUNT(*) FROM temporary_logs {user_filter}"
-            cursor = await db.execute(count_query, tuple(params))
-            count_row = await cursor.fetchone()
-            count = count_row[0] if count_row else 0
+        if sensor_id:
+            where_clauses.append("sensor_id = ?")
+            params.append(sensor_id)
 
-            delete_query = f"DELETE FROM temporary_logs {user_filter}"
-            await db.execute(delete_query, tuple(params))
-            await db.commit()
+        where_clause = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
-            await AuditService.log_action(
-                db=db,
-                user_id=current_user["id"],
-                action="logs_clear",
-                entity_type="log",
-                old_value=f"Cleared {count} temporary logs",
-                status="success"
-            )
+        query = f"DELETE FROM temporary_logs {where_clause}"
+        cursor = await db.execute(query, tuple(params))
+        await db.commit()
 
-            return {"success": True, "message": f"Cleared {count} temporary logs", "count": count}
+        await AuditService.log_action(
+            db=db,
+            user_id=current_user["id"],
+            action="logs_clear_temporary",
+            entity_type="log",
+            new_value=f"Cleared {cursor.rowcount} temporary logs" + (f" for sensor {sensor_id}" if sensor_id else ""),
+            status="success"
+        )
 
-        except Exception as e:
-            logger.error(f"❌ Error clearing logs: {e}", exc_info=True)
-            await AuditService.log_action(
-                db=db,
-                user_id=current_user["id"],
-                action="logs_clear",
-                entity_type="log",
-                status="failed",
-                error_message=str(e)
-            )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to clear logs: {str(e)}"
-            )
+        return {
+            "success": True,
+            "message": f"Cleared {cursor.rowcount} temporary logs",
+            "count": cursor.rowcount
+        }
 
     @router.get("/export")
     async def export_logs(
-            temporary: bool = Query(False),
+            temporary: bool = Query(False, description="Export temporary logs only"),
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
         """Export logs to CSV format"""
-        try:
-            table = "temporary_logs" if temporary else "all_logs"
-            user_filter = ""
-            params = []
+        table = "temporary_logs" if temporary else "all_logs"
 
-            if current_user["role"] == "operator":
-                user_filter = "WHERE user_id = ?"
-                params.append(current_user["id"])
+        where_clauses = []
+        params = []
 
-            query = f"""
-                SELECT date_time, ph, temperature,
-                       field1, field2, field3,
-                       custom_field_1, custom_field_2, mode, user_name
-                FROM {table}
-                {user_filter}
-                ORDER BY date_time DESC
-            """
+        if current_user["role"] == "operator":
+            where_clauses.append("user_id = ?")
+            params.append(current_user["id"])
 
-            cursor = await db.execute(query, tuple(params))
-            rows = await cursor.fetchall()
+        if sensor_id:
+            where_clauses.append("sensor_id = ?")
+            params.append(sensor_id)
 
-            output = io.StringIO()
-            writer = csv.writer(output)
-            writer.writerow(
-                ['Date Time', 'pH', 'Temperature', 'Field 1', 'Field 2', 'Field 3',
-                 'Custom Field 1', 'Custom Field 2', 'Mode', 'User']
-            )
-            for row in rows:
-                writer.writerow(row)
+        where_clause = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
-            csv_content = output.getvalue()
-            output.close()
+        query = f"""
+            SELECT date_time, user_name, ph, temperature,
+                   field1, field2, field3,
+                   custom_field_1, custom_field_2, mode, sensor_id
+            FROM {table}
+            {where_clause}
+            ORDER BY date_time DESC
+        """
 
-            await AuditService.log_action(
-                db=db,
-                user_id=current_user["id"],
-                action="logs_export",
-                entity_type="log",
-                new_value=f"Exported {len(rows)} logs ({'temporary' if temporary else 'all'})",
-                status="success"
-            )
+        cursor = await db.execute(query, tuple(params))
+        rows = await cursor.fetchall()
 
-            return {"csv": csv_content, "count": len(rows)}
+        # Generate CSV
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow([
+            "Date/Time", "User", "pH", "Temperature (°C)",
+            "Field1", "Field2", "Field3",
+            "Custom1", "Custom2", "Mode", "Sensor ID"
+        ])
 
-        except Exception as e:
-            logger.error(f"❌ Error exporting logs: {e}", exc_info=True)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to export logs: {str(e)}"
-            )
+        for row in rows:
+            writer.writerow(row)
+
+        csv_content = output.getvalue()
+        output.close()
+
+        await AuditService.log_action(
+            db=db,
+            user_id=current_user["id"],
+            action="logs_export",
+            entity_type="log",
+            new_value=f"Exported {len(rows)} logs from {table}" + (f" for sensor {sensor_id}" if sensor_id else ""),
+            status="success"
+        )
+
+        return {
+            "success": True,
+            "count": len(rows),
+            "csv": csv_content
+        }
 
     @router.get("/stats")
     async def get_log_stats(
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
         """Get log statistics"""
-        user_filter = ""
+        where_clauses = []
         params = []
 
         if current_user["role"] == "operator":
-            user_filter = "WHERE user_id = ?"
+            where_clauses.append("user_id = ?")
             params.append(current_user["id"])
 
-        temp_query = f"SELECT COUNT(*) FROM temporary_logs {user_filter}"
-        cursor = await db.execute(temp_query, tuple(params))
-        temp_row = await cursor.fetchone()
-        temp_count = temp_row[0] if temp_row else 0
+        if sensor_id:
+            where_clauses.append("sensor_id = ?")
+            params.append(sensor_id)
 
-        all_query = f"SELECT COUNT(*) FROM all_logs {user_filter}"
-        cursor = await db.execute(all_query, tuple(params))
-        all_row = await cursor.fetchone()
-        all_count = all_row[0] if all_row else 0
+        where_clause = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
-        avg_query = f"SELECT AVG(ph) FROM all_logs {user_filter}"
-        cursor = await db.execute(avg_query, tuple(params))
-        avg_row = await cursor.fetchone()
-        avg_ph = round(avg_row[0], 2) if avg_row and avg_row[0] else 0.0
+        # Get counts
+        cursor = await db.execute(f"SELECT COUNT(*) FROM temporary_logs {where_clause}", tuple(params))
+        temp_count = (await cursor.fetchone())[0]
+
+        cursor = await db.execute(f"SELECT COUNT(*) FROM all_logs {where_clause}", tuple(params))
+        all_count = (await cursor.fetchone())[0]
+
+        # Get today's count
+        today = datetime.now().strftime("%Y-%m-%d")
+        today_where = where_clauses + [f"date_time >= '{today}'"]
+        today_clause = f"WHERE {' AND '.join(today_where)}" if today_where else f"WHERE date_time >= '{today}'"
+
+        cursor = await db.execute(f"SELECT COUNT(*) FROM all_logs {today_clause}", tuple(params))
+        today_count = (await cursor.fetchone())[0]
 
         return {
             "temporary_logs": temp_count,
-            "total_logs": all_count,
-            "average_ph": avg_ph
+            "all_logs": all_count,
+            "today_logs": today_count,
+            "sensor_id": sensor_id
         }
 
     return router

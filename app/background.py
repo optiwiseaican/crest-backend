@@ -5,7 +5,8 @@ from .services.calibration_service import CalibrationService
 from .domain.adc import read_adc_counts, counts_to_volt
 from .services.alert_service import AlertService
 from .infrastructure.database import db_instance
-from .domain.real_adc import get_real_adc
+from .domain.real_adc import get_real_adc, REAL_ADC_AVAILABLE
+from .services.dummy_sensor_service import get_dummy_sensor_service
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +24,6 @@ _sensor_connection_state = {
 }
 
 
-# /backend/app/background.py - UPDATE TEMPERATURE READING
-# /backend/app/background.py - REPLACE _read_temperature() function
-
 def _read_temperature() -> float:
     """Read temperature from MAX31865 RTD sensor (fallback to A3 LM35)"""
     try:
@@ -36,7 +34,7 @@ def _read_temperature() -> float:
         if max31865.is_available():
             temp_c = max31865.read_temperature()
             if temp_c is not None and 0 < temp_c < 100:  # Sanity check
-                logger.info(f"✅ MAX31865 temperature: {temp_c:.3f}°C")  # ✅ Changed to INFO
+                logger.info(f"✅ MAX31865 temperature: {temp_c:.3f}°C")
                 return temp_c
             else:
                 logger.warning(f"⚠️ MAX31865 returned invalid temp: {temp_c}")
@@ -80,7 +78,6 @@ def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
             _sensor_connection_state["consecutive_failures"] += 1
             logger.debug(f"Sensor check: Not enough samples ({len(voltage_samples) if voltage_samples else 0})")
         # Check 2: Voltage in valid ADC range (0-4096mV for gain=1, ±4.096V)
-        # ✅ FIXED: Expanded from 10-2000mV to 0-4100mV (your voltage is 2611.8mV)
         elif voltage_mv < 0.0 or voltage_mv > 4100.0:
             _sensor_connection_state["consecutive_failures"] += 1
             logger.debug(f"Sensor check: Voltage out of ADC range: {voltage_mv:.2f}mV")
@@ -119,140 +116,198 @@ def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
 
 
 async def _tick(store: JsonStore, service: CalibrationService):
+    """Main background loop - reads all sensors and updates store"""
     while True:
         try:
             state = store.get_all()
 
-            adc = get_real_adc()
-            if not adc.is_available():
-                # ADC chip not initialized
-                logger.error("ADC not available")
-                await store.set_many({
-                    "pH": "ERR",
-                    "status": "ADC_ERROR",
-                    "sensors_connected": {"ph": False, "ec": False, "do": False},
-                    "data_source": "adc_error"
-                })
-                await asyncio.sleep(settings.TICK_INTERVAL_SEC)
-                continue
+            # Get database connection for sensor lookup
+            db = await db_instance.get_connection()
 
-            # ✅ Read voltage samples (reduced from 100 to 10 as EMA provides stability)
-            ain0_samples = read_adc_counts(state, 0, 10)
-            ain0_avg = sum(ain0_samples) / len(ain0_samples) if ain0_samples else 0
-            volt = counts_to_volt(ain0_avg)
-            voltage_mv = volt * 1000
-
-            # Check connections with new persistence logic
-            sensor_connected = _check_sensor_connected(voltage_mv, ain0_samples)
-            data_source = "real_sensor" if sensor_connected else "sensor_disconnected"
-
+            # Read global temperature once
             try:
                 temperature = _read_temperature()
             except Exception as e:
                 logger.error(f"Temperature read failed: {e}")
                 temperature = 25.0  # Default fallback
 
-            sensors_connected = {
-                "ph": sensor_connected,
-                "ec": False,
-                "do": False
-            }
+            # Get all active sensors from database
+            cursor = await db.execute("""
+                SELECT sensor_id, hardware_port, adc_address, adc_channel
+                FROM sensors
+                WHERE is_active = TRUE
+                ORDER BY sensor_id
+            """)
+            registered_sensors = await cursor.fetchall()
 
-            # ---------------------------------------------------------
-            # 1. HANDLE SENSOR ERROR / DISCONNECTED
-            # ---------------------------------------------------------
-            if not sensor_connected:
-                await store.set_many({
-                    "pH": "ERR",
-                    "voltage_mv": round(voltage_mv, 2),
-                    "temp": str(round(temperature, 1)),
-                    "bat": "3.90",
-                    "status": "SENSOR_ERROR",
-                    "data_source": data_source,
-                    "ts": time.time(),
-                    "adc": {
-                        "ain0_samples": ain0_samples[-10:],  # Store last 10 samples
-                        "ain0_avg": int(round(ain0_avg)),
-                        "volt": round(volt, 6),
-                    },
-                    "sensors_connected": sensors_connected
-                })
-                await asyncio.sleep(settings.TICK_INTERVAL_SEC)
-                continue
+            # Check if we should use dummy sensors
+            dummy_service = get_dummy_sensor_service()
+            use_dummy = dummy_service.should_use_dummy_mode(
+                len(registered_sensors),
+                force_dummy=settings.FORCE_DUMMY_MODE
+            )
 
-            # ---------------------------------------------------------
-            # 2. HANDLE CALIBRATION MODE
-            # ---------------------------------------------------------
-            if state.get("calibration_active", False):
-                idx = state.get("current_buffer_index", 0)
-                buffer_phs = state.get("bufferValue", [])
-                total_buffers = len(buffer_phs)
-                calibration_step = f"{idx + 1}/{total_buffers}"
-                expected_buffer_ph = buffer_phs[idx] if idx < len(buffer_phs) else None
-
-                await store.set_many({
-                    "pH": "CAL",
-                    "voltage_mv": round(voltage_mv, 2),
-                    "temp": str(round(temperature, 1)),
-                    "status": "CALIBRATING",
-                    "calibration_step": calibration_step,
-                    "expected_buffer_ph": expected_buffer_ph,
-                    "data_source": data_source,
-                    "ts": time.time(),
-                    "sensors_connected": sensors_connected
-                })
-                await asyncio.sleep(settings.TICK_INTERVAL_SEC)
-                continue
-
-            # ---------------------------------------------------------
-            # 3. NORMAL OPERATION (RUN)
-            # ---------------------------------------------------------
-            coeffs = state.get("phCalCoeff", [])
-            is_calibrated = state.get("calibration_completed", False) and any(c != 0.0 for c in coeffs)
-
-            ph_value = 0.0
-            ph_display = "NOT_CAL"
-            status = "NOT_CALIBRATED"
-
-            if is_calibrated:
-                ph_value = service.engine.voltage_to_ph(voltage_mv, coeffs)
-                ph_display = f"{ph_value:.2f}"
-                status = "RUN"
-
-            await store.set_many({
-                "pH": ph_display,
-                "voltage_mv": round(voltage_mv, 2),
-                "temp": str(round(temperature, 1)),
-                "status": status,
-                "data_source": data_source,
-                "is_calibrated": is_calibrated,
-                "last_calibration_timestamp": state.get("last_calibration_timestamp"),
-                "ts": time.time(),
-                "adc": {
-                    "ain0_samples": ain0_samples[-10:],  # Store last 10 samples
-                    "ain0_avg": int(round(ain0_avg)),
-                    "volt": round(volt, 6),
-                },
-                "sensors_connected": sensors_connected
-            })
-
-            # ---------------------------------------------------------
-            # 4. CHECK ALERTS
-            # ---------------------------------------------------------
-            try:
-                db = await db_instance.get_connection()
-                alert_service = AlertService(db)
-
-                # Check Temperature (Always)
-                await alert_service.check_thresholds('temperature', temperature, temperature)
-
-                # Check pH (Only if calibrated)
-                if is_calibrated:
-                    await alert_service.check_thresholds('ph', ph_value, temperature)
-
+            if use_dummy:
+                # Generate dummy sensor data
+                await _update_dummy_sensors(store, dummy_service, db)
                 await db.close()
+                await asyncio.sleep(settings.TICK_INTERVAL_SEC)
+                continue
+
+            if not registered_sensors:
+                logger.debug("No sensors registered in database")
+                await db.close()
+                await asyncio.sleep(settings.TICK_INTERVAL_SEC)
+                continue
+
+            # Read each sensor
+            for sensor_row in registered_sensors:
+                sensor_id = sensor_row[0]
+                hardware_port = sensor_row[1]
+                adc_address_hex = sensor_row[2]  # e.g., "0x48"
+                adc_channel = sensor_row[3]  # e.g., 0, 1, 2, 3
+
+                try:
+                    # Parse ADC address
+                    adc_address = int(adc_address_hex, 16) if adc_address_hex else 0x48
+
+                    # Read voltage from specific ADC and channel
+                    adc = get_real_adc()
+                    if not adc.is_available():
+                        logger.error(f"ADC not available for sensor {sensor_id}")
+                        await store.update_sensor_data(sensor_id, {
+                            "status": "ADC_ERROR",
+                            "connection_status": "disconnected",
+                            "data_source": "adc_error"
+                        })
+                        continue
+
+                    # Read voltage samples from specific channel
+                    ain_samples = read_adc_counts(state, adc_channel, 10)
+                    ain_avg = sum(ain_samples) / len(ain_samples) if ain_samples else 0
+                    volt = counts_to_volt(ain_avg)
+                    voltage_mv = volt * 1000
+
+                    # Check if sensor is connected
+                    sensor_connected = _check_sensor_connected(voltage_mv, ain_samples)
+                    data_source = "real_sensor" if sensor_connected else "sensor_disconnected"
+
+                    # Get sensor calibration from database
+                    cursor = await db.execute("""
+                        SELECT phCalCoeff, slope_total
+                        FROM calibrations
+                        WHERE sensor_id = ? AND status = 'completed'
+                        ORDER BY timestamp DESC
+                        LIMIT 1
+                    """, (sensor_id,))
+                    cal_row = await cursor.fetchone()
+
+                    phCalCoeff = []
+                    is_calibrated = False
+
+                    if cal_row and cal_row[0]:
+                        import json
+                        try:
+                            phCalCoeff = json.loads(cal_row[0])
+                            is_calibrated = any(c != 0.0 for c in phCalCoeff)
+                        except:
+                            phCalCoeff = []
+                            is_calibrated = False
+
+                    # Check if this sensor is being calibrated
+                    active_sensor_id = await store.get_active_calibration_sensor()
+                    calibration_active = (active_sensor_id == sensor_id)
+
+                    # Calculate pH or set status
+                    if not sensor_connected:
+                        # Sensor disconnected
+                        await store.update_sensor_data(sensor_id, {
+                            "pH": "ERR",
+                            "voltage_mv": round(voltage_mv, 2),
+                            "temp": str(round(temperature, 1)),
+                            "status": "SENSOR_ERROR",
+                            "connection_status": "disconnected",
+                            "data_source": data_source,
+                            "is_calibrated": is_calibrated,
+                            "calibration_active": calibration_active
+                        })
+
+                    elif calibration_active:
+                        # In calibration mode
+                        idx = state.get("current_buffer_index", 0)
+                        buffer_phs = state.get("bufferValue", [])
+                        total_buffers = len(buffer_phs)
+                        calibration_step = f"{idx + 1}/{total_buffers}"
+                        expected_buffer_ph = buffer_phs[idx] if idx < len(buffer_phs) else None
+
+                        await store.update_sensor_data(sensor_id, {
+                            "pH": "CAL",
+                            "voltage_mv": round(voltage_mv, 2),
+                            "temp": str(round(temperature, 1)),
+                            "status": "CALIBRATING",
+                            "connection_status": "connected",
+                            "calibration_active": True,
+                            "calibration_step": calibration_step,
+                            "expected_buffer_ph": expected_buffer_ph,
+                            "data_source": data_source,
+                            "is_calibrated": is_calibrated,
+                            "phCalCoeff": phCalCoeff
+                        })
+
+                    elif is_calibrated:
+                        # Normal operation with calibration
+                        ph_value = service.engine.voltage_to_ph(voltage_mv, phCalCoeff)
+                        ph_display = f"{ph_value:.2f}"
+
+                        await store.update_sensor_data(sensor_id, {
+                            "pH": ph_display,
+                            "voltage_mv": round(voltage_mv, 2),
+                            "temp": str(round(temperature, 1)),
+                            "status": "RUN",
+                            "connection_status": "connected",
+                            "data_source": data_source,
+                            "is_calibrated": True,
+                            "calibration_active": False,
+                            "phCalCoeff": phCalCoeff
+                        })
+
+                        # Check alerts for calibrated sensor
+                        try:
+                            alert_service = AlertService(db)
+                            await alert_service.check_thresholds('ph', ph_value, temperature)
+                        except Exception as e:
+                            logger.error(f"Error checking alerts for sensor {sensor_id}: {e}")
+
+                    else:
+                        # Not calibrated
+                        await store.update_sensor_data(sensor_id, {
+                            "pH": "NOT_CAL",
+                            "voltage_mv": round(voltage_mv, 2),
+                            "temp": str(round(temperature, 1)),
+                            "status": "NOT_CALIBRATED",
+                            "connection_status": "connected",
+                            "data_source": data_source,
+                            "is_calibrated": False,
+                            "calibration_active": False,
+                            "phCalCoeff": []
+                        })
+
+                except Exception as e:
+                    logger.error(f"Error reading sensor {sensor_id}: {e}")
+                    await store.update_sensor_data(sensor_id, {
+                        "status": "ERROR",
+                        "connection_status": "error",
+                        "data_source": "error"
+                    })
+
+            # Check temperature alerts (global)
+            try:
+                alert_service = AlertService(db)
+                await alert_service.check_thresholds('temperature', temperature, temperature)
             except Exception as e:
-                logger.error(f"Error checking alert thresholds: {e}")
+                logger.error(f"Error checking temperature alerts: {e}")
+
+            await db.close()
 
         except Exception as e:
             logger.error(f"Error in background tick: {e}", exc_info=True)
@@ -271,3 +326,85 @@ async def stop_background_task(handle: _BgHandle):
         await handle.task
     except asyncio.CancelledError:
         pass
+
+
+async def _update_dummy_sensors(store: JsonStore, dummy_service, db):
+    """Update dummy sensor data in store - each sensor has separate data"""
+    try:
+        # Get existing dummy sensors or create new ones
+        existing_sensors = await store.get_all_sensors()
+        
+        # Filter to only dummy sensors
+        dummy_sensor_ids = [sid for sid in existing_sensors.keys() 
+                          if existing_sensors[sid].get('data_source') == 'dummy_sensor']
+        
+        # If no dummy sensors exist, create them
+        if not dummy_sensor_ids:
+            dummy_sensor_ids = dummy_service.generate_dummy_sensor_ids(count=settings.DUMMY_SENSOR_COUNT)
+            
+            # Create dummy sensors in database if they don't exist
+            for sensor_id in dummy_sensor_ids:
+                cursor = await db.execute("""
+                    SELECT sensor_id FROM sensors WHERE sensor_id = ?
+                """, (sensor_id,))
+                if not await cursor.fetchone():
+                    # Calculate hardware port based on sensor index
+                    sensor_index = int(sensor_id.split("-")[1]) - 1
+                    adc_index = sensor_index % 5
+                    channel = sensor_index % 4
+                    adc_address = f'0x{48 + adc_index:X}'
+                    hardware_port = f'I2C-{adc_address}-A{channel}'
+                    
+                    # Generate unique device_id for each sensor
+                    sensor_index = int(sensor_id.split("-")[1])
+                    device_id = f"EPT{2000 + sensor_index}"
+                    
+                    # Create sensor in database with unique device_id
+                    await db.execute("""
+                        INSERT INTO sensors (
+                            sensor_id, sensor_type, friendly_name, device_id,
+                            hardware_port, adc_address, adc_channel,
+                            connection_status, is_active
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        sensor_id,
+                        'ph',
+                        None,
+                        device_id,  # Unique device_id per sensor
+                        hardware_port,
+                        adc_address,
+                        channel,
+                        'connected',
+                        True
+                    ))
+            await db.commit()
+            logger.info(f"✅ Created {len(dummy_sensor_ids)} dummy sensors in database")
+        
+        # Generate/update dummy sensor data - EACH SENSOR HAS SEPARATE DATA
+        for sensor_id in dummy_sensor_ids:
+            sensor_data = dummy_service.generate_sensor_data(sensor_id)
+            
+            # Update in store with sensor-specific data
+            await store.update_sensor_data(sensor_id, {
+                "pH": sensor_data['pH'],
+                "temp": sensor_data['temp'],
+                "voltage_mv": sensor_data['voltage_mv'],
+                "status": sensor_data['status'],
+                "connection_status": sensor_data['connection_status'],
+                "is_calibrated": sensor_data['is_calibrated'],
+                "calibration_active": sensor_data['calibration_active'],
+                "phCalCoeff": sensor_data['phCalCoeff'],
+                "data_source": sensor_data['data_source'],
+            })
+        
+        # Update global temperature (use average of dummy sensor temps)
+        if dummy_sensor_ids:
+            temps = [float(dummy_service.generate_sensor_data(sid)['temp']) 
+                    for sid in dummy_sensor_ids]
+            avg_temp = sum(temps) / len(temps) if temps else 25.0
+            await store.set_field("temp", f"{avg_temp:.1f}")
+        
+        logger.debug(f"Updated {len(dummy_sensor_ids)} dummy sensors with separate data")
+        
+    except Exception as e:
+        logger.error(f"Error updating dummy sensors: {e}", exc_info=True)

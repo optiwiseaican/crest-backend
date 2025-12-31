@@ -25,6 +25,7 @@ class JsonStore:
         defaults = self._defaults()
         dirty = False
 
+        # Backfill buffer values for backward compatibility
         if "buffer_values_5pt" not in self.data:
             existing_buffers = self.data.get("bufferValue", [])
             if isinstance(existing_buffers, list) and len(existing_buffers) == 5:
@@ -41,6 +42,30 @@ class JsonStore:
                 self.data["buffer_values_3pt"] = defaults["buffer_values_3pt"]
             dirty = True
 
+        # Backfill multi-sensor structure
+        if "sensors" not in self.data:
+            self.data["sensors"] = {}
+            dirty = True
+
+        # Migrate single-sensor data to multi-sensor if needed
+        if "pH" in self.data and not self.data["sensors"]:
+            # Migrate existing single sensor to PH-001
+            self.data["sensors"]["PH-001"] = {
+                "sensor_id": "PH-001",
+                "friendly_name": None,
+                "hardware_port": "I2C-0x48-A2",  # Legacy default
+                "pH": self.data.get("pH", "7.00"),
+                "temp": self.data.get("temp", "25.0"),
+                "voltage_mv": self.data.get("voltage_mv", 0.0),
+                "status": self.data.get("status", "RUN"),
+                "is_calibrated": len(self.data.get("phCalCoeff", [])) > 0,
+                "calibration_active": self.data.get("calibration_active", False),
+                "connection_status": "connected" if self.data.get("status") == "RUN" else "disconnected",
+                "phCalCoeff": self.data.get("phCalCoeff", [0.0] * 8),
+                "data_source": "real_sensor"
+            }
+            dirty = True
+
         if dirty:
             self._write_sync(self.data)
 
@@ -55,6 +80,8 @@ class JsonStore:
             "cal_button": 0,
             "temp_vals": {"room": "25.0"},
             "ts": time.time(),
+
+            # Legacy calibration fields (kept for backward compatibility)
             "calibration_active": False,
             "calibration_step": None,
             "expected_buffer_ph": None,
@@ -74,6 +101,10 @@ class JsonStore:
             "SENSORSELECT": 0,
             "adc": {"ain0_samples": [], "ain0_avg": 0, "volt": 0.0},
             "sensors_connected": {"ph": False, "ec": False, "do": False},
+
+            # Multi-sensor structure
+            "sensors": {},
+            "active_sensor_id": None,  # For calibration - which sensor is being calibrated
         }
 
     def _read_sync(self) -> Dict[str, Any]:
@@ -137,4 +168,97 @@ class JsonStore:
         async with self._lock:
             self.data = self._read_sync()
             self.data["device"] = device_id
+            self._write_sync(self.data)
+
+    # ============================================
+    # MULTI-SENSOR METHODS
+    # ============================================
+
+    async def update_sensor_data(self, sensor_id: str, sensor_data: Dict[str, Any]) -> None:
+        """Update data for a specific sensor"""
+        async with self._lock:
+            self.data = self._read_sync()
+
+            if "sensors" not in self.data:
+                self.data["sensors"] = {}
+
+            # Get existing sensor data or create new
+            if sensor_id not in self.data["sensors"]:
+                self.data["sensors"][sensor_id] = {
+                    "sensor_id": sensor_id,
+                    "friendly_name": None,
+                    "hardware_port": None,
+                    "pH": "0.00",
+                    "temp": "0.0",
+                    "voltage_mv": 0.0,
+                    "status": "UNKNOWN",
+                    "is_calibrated": False,
+                    "calibration_active": False,
+                    "connection_status": "disconnected",
+                    "phCalCoeff": [0.0] * 8,
+                    "data_source": "unknown"
+                }
+
+            # Update with new data
+            self.data["sensors"][sensor_id].update(sensor_data)
+
+            # Write back
+            self._write_sync(self.data)
+
+    async def get_sensor_data(self, sensor_id: str) -> Dict[str, Any]:
+        """Get data for a specific sensor"""
+        self.data = self._read_sync()
+        return self.data.get("sensors", {}).get(sensor_id, {})
+
+    async def get_all_sensors(self) -> Dict[str, Dict[str, Any]]:
+        """Get data for all sensors"""
+        self.data = self._read_sync()
+        return self.data.get("sensors", {})
+
+    async def set_sensor_calibration(self, sensor_id: str, coefficients: list, is_active: bool = False) -> None:
+        """Set calibration coefficients for a specific sensor"""
+        async with self._lock:
+            self.data = self._read_sync()
+
+            if "sensors" not in self.data:
+                self.data["sensors"] = {}
+
+            if sensor_id in self.data["sensors"]:
+                self.data["sensors"][sensor_id]["phCalCoeff"] = coefficients
+                self.data["sensors"][sensor_id]["is_calibrated"] = len(coefficients) > 0 and any(
+                    c != 0 for c in coefficients)
+                self.data["sensors"][sensor_id]["calibration_active"] = is_active
+
+            self._write_sync(self.data)
+
+    async def set_active_calibration_sensor(self, sensor_id: str = None) -> None:
+        """Set which sensor is currently being calibrated"""
+        async with self._lock:
+            self.data = self._read_sync()
+            self.data["active_sensor_id"] = sensor_id
+
+            # Update calibration_active status for all sensors
+            if "sensors" in self.data:
+                for sid, sensor in self.data["sensors"].items():
+                    sensor["calibration_active"] = (sid == sensor_id)
+
+            self._write_sync(self.data)
+
+    async def get_active_calibration_sensor(self) -> str:
+        """Get which sensor is currently being calibrated"""
+        self.data = self._read_sync()
+        return self.data.get("active_sensor_id")
+
+    async def remove_sensor(self, sensor_id: str) -> None:
+        """Remove a sensor from the store"""
+        async with self._lock:
+            self.data = self._read_sync()
+
+            if "sensors" in self.data and sensor_id in self.data["sensors"]:
+                del self.data["sensors"][sensor_id]
+
+            # Clear active sensor if it was this one
+            if self.data.get("active_sensor_id") == sensor_id:
+                self.data["active_sensor_id"] = None
+
             self._write_sync(self.data)

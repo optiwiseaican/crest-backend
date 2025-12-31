@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Header
+from fastapi import APIRouter, Depends, HTTPException, status, Header, Query
 from pydantic import BaseModel
 from typing import List, Dict, Optional
 import aiosqlite
@@ -16,6 +16,7 @@ class CalibrationSaveRequest(BaseModel):
     slope_average: float
     points: List[Dict]
     notes: Optional[str] = None
+    sensor_id: Optional[str] = None  # NEW: Link calibration to sensor
 
 
 # Helper to get current user optionally
@@ -54,16 +55,18 @@ def get_router(get_current_user_dependency) -> APIRouter:
                 slope_average=request.slope_average,
                 points=request.points,
                 user_id=current_user["id"],
-                notes=request.notes
+                notes=request.notes,
+                sensor_id=request.sensor_id  # NEW: Pass sensor_id
             )
 
+            sensor_info = f" for sensor {request.sensor_id}" if request.sensor_id else ""
             await AuditService.log_action(
                 db=db,
                 user_id=current_user["id"],
                 action="calibration_save",
                 entity_type="calibration",
                 entity_id=str(result.get("calibration_id", "")),
-                new_value=f"Saved {request.mode} calibration for device {request.device_id}, slope: {request.slope_average}%",
+                new_value=f"Saved {request.mode} calibration for device {request.device_id}{sensor_info}, slope: {request.slope_average}%",
                 status="success"
             )
             return result
@@ -78,16 +81,15 @@ def get_router(get_current_user_dependency) -> APIRouter:
             )
             raise HTTPException(status_code=500, detail=str(e))
 
-    # ... [Keep get_all_calibrations, get_last_calibration, delete, clear, stats as is] ...
-    # They are already generic enough based on previous analysis.
-
     @router.get("")
     async def get_all_calibrations(
-            device_id: Optional[str] = None,
-            limit: int = 50,
+            device_id: Optional[str] = Query(None, description="Filter by device ID"),
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
+            limit: int = Query(50, ge=1, le=500),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: Optional[dict] = Depends(get_current_user_optional)
     ):
+        """Get calibration history with optional filters"""
         user_id_filter = None
         if current_user and current_user["role"] == "operator":
             user_id_filter = current_user["id"]
@@ -95,6 +97,7 @@ def get_router(get_current_user_dependency) -> APIRouter:
         calibrations = await CalibrationHistoryStore.get_all_calibrations(
             db=db,
             device_id=device_id,
+            sensor_id=sensor_id,  # NEW: Pass sensor_id filter
             user_id=user_id_filter,
             limit=limit
         )
@@ -102,14 +105,25 @@ def get_router(get_current_user_dependency) -> APIRouter:
 
     @router.get("/last")
     async def get_last_calibration(
-            device_id: Optional[str] = None,
+            device_id: Optional[str] = Query(None, description="Filter by device ID"),
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
             db: aiosqlite.Connection = Depends(get_db),
             current_user: Optional[dict] = Depends(get_current_user_optional)
     ):
-        calibration = await CalibrationHistoryStore.get_last_calibration(db=db, device_id=device_id)
-        if not calibration: return {"calibration": None}
+        """Get last calibration with optional filters"""
+        calibration = await CalibrationHistoryStore.get_last_calibration(
+            db=db,
+            device_id=device_id,
+            sensor_id=sensor_id  # NEW: Pass sensor_id filter
+        )
+
+        if not calibration:
+            return {"calibration": None}
+
         if current_user and current_user["role"] == "operator":
-            if calibration.get("performed_by") != current_user["id"]: return {"calibration": None}
+            if calibration.get("performed_by") != current_user["id"]:
+                return {"calibration": None}
+
         return {"calibration": calibration}
 
     @router.delete("/{calibration_id}")
@@ -118,15 +132,83 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Delete calibration (Admin only)"""
         if not AuthService.check_permission(current_user["role"], "admin"):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
         try:
-            success = await CalibrationHistoryStore.delete_calibration(db=db, calibration_id=calibration_id,
-                                                                       user_id=current_user["id"])
-            if success: return {"message": "Deleted"}
-            raise HTTPException(status_code=404, detail="Not found")
+            success = await CalibrationHistoryStore.delete_calibration(
+                db=db,
+                calibration_id=calibration_id,
+                user_id=current_user["id"]
+            )
+
+            if success:
+                await AuditService.log_action(
+                    db=db,
+                    user_id=current_user["id"],
+                    action="calibration_delete",
+                    entity_type="calibration",
+                    entity_id=str(calibration_id),
+                    new_value=f"Deleted calibration {calibration_id}",
+                    status="success"
+                )
+                return {"message": "Deleted successfully"}
+
+            raise HTTPException(status_code=404, detail="Calibration not found")
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
+
+    @router.get("/stats")
+    async def get_calibration_stats(
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: Optional[dict] = Depends(get_current_user_optional)
+    ):
+        """Get calibration statistics"""
+        where_clauses = []
+        params = []
+
+        if current_user and current_user["role"] == "operator":
+            where_clauses.append("performed_by = ?")
+            params.append(current_user["id"])
+
+        if sensor_id:
+            where_clauses.append("sensor_id = ?")
+            params.append(sensor_id)
+
+        where_clause = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+        # Total calibrations
+        cursor = await db.execute(
+            f"SELECT COUNT(*) FROM calibrations {where_clause}",
+            tuple(params)
+        )
+        total = (await cursor.fetchone())[0]
+
+        # Calibrations by mode
+        cursor = await db.execute(
+            f"SELECT mode, COUNT(*) FROM calibrations {where_clause} GROUP BY mode",
+            tuple(params)
+        )
+        by_mode = {row[0]: row[1] for row in await cursor.fetchall()}
+
+        # Average slope
+        cursor = await db.execute(
+            f"SELECT AVG(slope_average) FROM calibrations {where_clause}",
+            tuple(params)
+        )
+        avg_slope = (await cursor.fetchone())[0] or 0.0
+
+        stats = {
+            "total_calibrations": total,
+            "by_mode": by_mode,
+            "average_slope": round(avg_slope, 2)
+        }
+
+        if sensor_id:
+            stats["sensor_id"] = sensor_id
+
+        return stats
 
     return router

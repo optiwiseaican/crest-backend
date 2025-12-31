@@ -18,19 +18,20 @@ class CalibrationHistoryStore:
         slope_average: float,
         points: List[Dict],
         user_id: Optional[int] = None,
-        notes: Optional[str] = None
+        notes: Optional[str] = None,
+        sensor_id: Optional[str] = None  # NEW: sensor_id parameter
     ) -> Dict:
         """Save a calibration to database"""
         try:
             # Generate calibration ID
             calibration_id = f"cal_{int(datetime.now().timestamp())}"
 
-            # Insert calibration record
+            # Insert calibration record with sensor_id
             cursor = await db.execute("""
                 INSERT INTO calibrations (
                     calibration_id, device_id, mode, temperature, 
-                    slope_average, performed_by, notes, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    slope_average, performed_by, notes, status, sensor_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 calibration_id,
                 device_id,
@@ -39,7 +40,8 @@ class CalibrationHistoryStore:
                 slope_average,
                 user_id,
                 notes,
-                "completed"
+                "completed",
+                sensor_id  # NEW: Include sensor_id
             ))
 
             cal_id = cursor.lastrowid
@@ -83,6 +85,7 @@ class CalibrationHistoryStore:
     async def get_all_calibrations(
         db: aiosqlite.Connection,
         device_id: Optional[str] = None,
+        sensor_id: Optional[str] = None,  # NEW: sensor_id filter
         user_id: Optional[int] = None,
         limit: int = 50
     ) -> List[Dict]:
@@ -101,6 +104,10 @@ class CalibrationHistoryStore:
         if device_id:
             query += " AND c.device_id = ?"
             params.append(device_id)
+
+        if sensor_id:  # NEW: Filter by sensor_id
+            query += " AND c.sensor_id = ?"
+            params.append(sensor_id)
 
         if user_id:
             query += " AND c.performed_by = ?"
@@ -132,7 +139,8 @@ class CalibrationHistoryStore:
     @staticmethod
     async def get_last_calibration(
         db: aiosqlite.Connection,
-        device_id: Optional[str] = None
+        device_id: Optional[str] = None,
+        sensor_id: Optional[str] = None  # NEW: sensor_id filter
     ) -> Optional[Dict]:
         """Get the most recent calibration"""
         query = """
@@ -149,6 +157,10 @@ class CalibrationHistoryStore:
         if device_id:
             query += " AND c.device_id = ?"
             params.append(device_id)
+
+        if sensor_id:  # NEW: Filter by sensor_id
+            query += " AND c.sensor_id = ?"
+            params.append(sensor_id)
 
         query += " ORDER BY c.timestamp DESC LIMIT 1"
 
