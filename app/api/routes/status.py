@@ -57,8 +57,8 @@ def get_router(store: JsonStore) -> APIRouter:
         # Get multi-sensor data (from cache, fast)
         sensors_data = await store.get_all_sensors()
         
-        # Ensure all 5 sensors are in the response (even if not read yet)
-        for i in range(1, 6):
+        # Ensure all 4 sensors are in the response (even if not read yet)
+        for i in range(1, 5):
             sensor_id = f"PH-{str(i).zfill(3)}"
             if sensor_id not in sensors_data:
                 # Initialize with 0 values if not yet read

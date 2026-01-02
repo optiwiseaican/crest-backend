@@ -39,14 +39,14 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        # Get only PH sensors (PH-001 to PH-005) from sensors table
+        # Get only PH sensors (PH-001 to PH-004) from sensors table
         cursor = await db.execute("""
             SELECT sensor_id, friendly_name, device_id, hardware_port, 
                    connection_status, last_seen_at, sensor_type
             FROM sensors
             WHERE sensor_id LIKE 'PH-%' AND is_active = TRUE
             ORDER BY sensor_id
-            LIMIT 5
+            LIMIT 4
         """)
         sensors = await cursor.fetchall()
 
@@ -92,13 +92,13 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        # Get only PH sensors (PH-001 to PH-005)
+        # Get only PH sensors (PH-001 to PH-004)
         cursor = await db.execute("""
             SELECT sensor_id, connection_status
             FROM sensors
             WHERE sensor_id LIKE 'PH-%' AND is_active = TRUE
             ORDER BY sensor_id
-            LIMIT 5
+            LIMIT 4
         """)
         sensors = await cursor.fetchall()
 
@@ -265,7 +265,7 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             FROM sensors
             WHERE sensor_id LIKE 'PH-%' AND is_active = TRUE
             ORDER BY sensor_id
-            LIMIT 5
+            LIMIT 4
         """)
         sensors = await cursor.fetchall()
 
@@ -301,7 +301,7 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             user_id=current_user["id"],
             action="device_scan",
             entity_type="device",
-            new_value=f"Scanned PH sensors - Found: {connected_count}/5 connected",
+            new_value=f"Scanned PH sensors - Found: {connected_count}/4 connected",
             status="success"
         )
 

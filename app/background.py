@@ -128,7 +128,7 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
                 logger.error(f"Temperature read failed: {e}")
                 temperature = 25.0  # Default fallback
 
-            # Get all active sensors from database (should always be 5)
+            # Get all active sensors from database (should always be 4)
             cursor = await db.execute("""
                 SELECT sensor_id, hardware_port, adc_address, adc_channel
                 FROM sensors
@@ -312,8 +312,8 @@ async def start_background_task(store: JsonStore, service: CalibrationService) -
     # Get persistent database connection for background task
     db = await db_instance.get_connection()
     
-    # Ensure 5 sensors exist once at startup (not every tick)
-    await ensure_five_sensors_exist(db)
+    # Ensure 4 sensors exist once at startup (not every tick)
+    await ensure_four_sensors_exist(db)
     
     async def _tick_with_cleanup():
         try:
@@ -334,8 +334,8 @@ async def stop_background_task(handle: _BgHandle):
         pass
 
 
-async def ensure_five_sensors_exist(db):
-    """Ensure 5 PH sensors (PH-001 to PH-005) always exist in database"""
+async def ensure_four_sensors_exist(db):
+    """Ensure 4 PH sensors (PH-001 to PH-004) always exist in database"""
     try:
         # Check existing sensors
         cursor = await db.execute("""
@@ -344,8 +344,8 @@ async def ensure_five_sensors_exist(db):
         """)
         existing_sensors = [row[0] for row in await cursor.fetchall()]
         
-        # Create missing sensors (PH-001 to PH-005)
-        for i in range(1, 6):
+        # Create missing sensors (PH-001 to PH-004)
+        for i in range(1, 5):
             sensor_id = f"PH-{str(i).zfill(3)}"
             
             if sensor_id not in existing_sensors:
@@ -377,7 +377,16 @@ async def ensure_five_sensors_exist(db):
                 ))
                 logger.info(f"✅ Created sensor {sensor_id} in database")
         
+        # Deactivate PH-005 if it exists (we only support 4 sensors now)
+        if "PH-005" in existing_sensors:
+            await db.execute("""
+                UPDATE sensors 
+                SET is_active = FALSE, connection_status = 'offline'
+                WHERE sensor_id = 'PH-005'
+            """)
+            logger.info("✅ Deactivated PH-005 sensor (only 4 sensors supported)")
+        
         await db.commit()
         
     except Exception as e:
-        logger.error(f"Error ensuring 5 sensors exist: {e}", exc_info=True)
+        logger.error(f"Error ensuring 4 sensors exist: {e}", exc_info=True)
