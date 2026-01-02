@@ -54,11 +54,7 @@ def get_router(store: JsonStore) -> APIRouter:
         """Get system status including multi-sensor data"""
         data = store.get_all()
 
-        # Ensure 5 sensors exist in database
-        from ...background import ensure_five_sensors_exist
-        await ensure_five_sensors_exist(db)
-
-        # Get multi-sensor data
+        # Get multi-sensor data (from cache, fast)
         sensors_data = await store.get_all_sensors()
         
         # Ensure all 5 sensors are in the response (even if not read yet)
@@ -78,35 +74,40 @@ def get_router(store: JsonStore) -> APIRouter:
                     "calibration_active": False
                 }
 
-        # Count active sensors (connected)
+        # Count active sensors (connected) - from cache, no DB query needed
         active_sensors = sum(
             1 for sensor in sensors_data.values()
             if sensor.get("connection_status") == "connected"
         )
 
-        # Get logs today count
-        today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-        cursor = await db.execute(
-            "SELECT COUNT(*) FROM all_logs WHERE date_time >= ?",
-            (today_start,)
-        )
-        logs_today = (await cursor.fetchone())[0]
-
-        # Get active alerts count
-        cursor = await db.execute(
-            "SELECT COUNT(*) FROM alerts WHERE is_active = TRUE AND acknowledged = FALSE"
-        )
-        active_alerts = (await cursor.fetchone())[0]
-
-        # Get last calibration - using helper function
+        # Get last calibration - using helper function (from cache)
         last_cal_timestamp = data.get("last_calibration_timestamp")
         last_calibration_text = format_last_calibration(last_cal_timestamp)
 
-        # Get total registered sensors
-        cursor = await db.execute(
+        # Execute all database queries in parallel for better performance
+        import asyncio
+        today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        
+        # Run queries in parallel
+        logs_task = db.execute(
+            "SELECT COUNT(*) FROM all_logs WHERE date_time >= ?",
+            (today_start,)
+        )
+        alerts_task = db.execute(
+            "SELECT COUNT(*) FROM alerts WHERE is_active = TRUE AND acknowledged = FALSE"
+        )
+        sensors_task = db.execute(
             "SELECT COUNT(*) FROM sensors WHERE is_active = TRUE"
         )
-        total_sensors = (await cursor.fetchone())[0]
+        
+        # Wait for all queries to complete
+        logs_cursor, alerts_cursor, sensors_cursor = await asyncio.gather(
+            logs_task, alerts_task, sensors_task
+        )
+        
+        logs_today = (await logs_cursor.fetchone())[0]
+        active_alerts = (await alerts_cursor.fetchone())[0]
+        total_sensors = (await sensors_cursor.fetchone())[0]
 
         return {
             # Multi-sensor data (NEW)

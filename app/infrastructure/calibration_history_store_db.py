@@ -119,19 +119,33 @@ class CalibrationHistoryStore:
         cursor = await db.execute(query, params)
         calibrations = await cursor.fetchall()
 
+        if not calibrations:
+            return []
+
+        # Fetch all calibration points in one query (fix N+1 problem)
+        cal_ids = [cal["id"] for cal in calibrations]
+        points_query = """
+            SELECT * FROM calibration_points 
+            WHERE calibration_id IN ({})
+            ORDER BY calibration_id, step
+        """.format(','.join(['?'] * len(cal_ids)))
+        
+        points_cursor = await db.execute(points_query, cal_ids)
+        all_points = await points_cursor.fetchall()
+        
+        # Group points by calibration_id
+        points_by_cal_id = {}
+        for point in all_points:
+            cal_id = point["calibration_id"]
+            if cal_id not in points_by_cal_id:
+                points_by_cal_id[cal_id] = []
+            points_by_cal_id[cal_id].append(dict(point))
+
+        # Build result with points attached
         result = []
         for cal in calibrations:
             cal_dict = dict(cal)
-
-            # Get calibration points
-            points_cursor = await db.execute("""
-                SELECT * FROM calibration_points 
-                WHERE calibration_id = ?
-                ORDER BY step
-            """, (cal_dict["id"],))
-            points = await points_cursor.fetchall()
-            cal_dict["points"] = [dict(p) for p in points]
-
+            cal_dict["points"] = points_by_cal_id.get(cal_dict["id"], [])
             result.append(cal_dict)
 
         return result

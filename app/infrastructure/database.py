@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 import logging
+import asyncio
 
 import aiosqlite
 
@@ -10,9 +11,13 @@ DATABASE_PATH = Path("data/app_database.db")
 
 
 class Database:
-    def __init__(self, db_path: Path = DATABASE_PATH):
+    def __init__(self, db_path: Path = DATABASE_PATH, pool_size: int = 5):
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.pool_size = pool_size
+        self._pool: asyncio.Queue[aiosqlite.Connection] = asyncio.Queue(maxsize=pool_size)
+        self._pool_initialized = False
+        self._pool_lock = asyncio.Lock()
 
     async def init_database(self):
         """Initialize database schema"""
@@ -478,11 +483,68 @@ class Database:
             await db.commit()
             logger.info("✅ Default devices seeded")
 
+    async def _initialize_pool(self):
+        """Initialize connection pool"""
+        if self._pool_initialized:
+            return
+        
+        async with self._pool_lock:
+            if self._pool_initialized:
+                return
+            
+            # Create initial connections
+            for _ in range(self.pool_size):
+                conn = await aiosqlite.connect(self.db_path)
+                conn.row_factory = aiosqlite.Row
+                await self._pool.put(conn)
+            
+            self._pool_initialized = True
+            logger.info(f"✅ Database connection pool initialized with {self.pool_size} connections")
+
     async def get_connection(self) -> aiosqlite.Connection:
-        """Get database connection"""
-        conn = await aiosqlite.connect(self.db_path)
-        conn.row_factory = aiosqlite.Row
-        return conn
+        """Get database connection from pool"""
+        await self._initialize_pool()
+        
+        try:
+            # Try to get connection from pool (with timeout)
+            conn = await asyncio.wait_for(self._pool.get(), timeout=5.0)
+            return conn
+        except asyncio.TimeoutError:
+            # Pool exhausted, create temporary connection
+            logger.warning("Connection pool exhausted, creating temporary connection")
+            conn = await aiosqlite.connect(self.db_path)
+            conn.row_factory = aiosqlite.Row
+            return conn
+
+    async def return_connection(self, conn: aiosqlite.Connection):
+        """Return connection to pool"""
+        try:
+            # Check if connection is still valid
+            await conn.execute("SELECT 1")
+            # Return to pool if there's space
+            try:
+                self._pool.put_nowait(conn)
+            except asyncio.QueueFull:
+                # Pool is full, close this connection
+                await conn.close()
+        except Exception as e:
+            # Connection is invalid, close it
+            logger.warning(f"Connection invalid, closing: {e}")
+            try:
+                await conn.close()
+            except:
+                pass
+
+    async def close_pool(self):
+        """Close all connections in pool"""
+        while not self._pool.empty():
+            try:
+                conn = self._pool.get_nowait()
+                await conn.close()
+            except asyncio.QueueEmpty:
+                break
+        self._pool_initialized = False
+        logger.info("Database connection pool closed")
 
 
 # Global database instance
@@ -490,9 +552,9 @@ db_instance = Database()
 
 
 async def get_db() -> aiosqlite.Connection:
-    """Dependency for FastAPI routes"""
+    """Dependency for FastAPI routes - uses connection pool"""
     conn = await db_instance.get_connection()
     try:
         yield conn
     finally:
-        await conn.close()
+        await db_instance.return_connection(conn)

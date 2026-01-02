@@ -1,4 +1,5 @@
 import asyncio, math, time, logging, statistics
+import aiosqlite
 from .config import settings
 from .infrastructure.json_store import JsonStore
 from .services.calibration_service import CalibrationService
@@ -114,14 +115,11 @@ def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
         return _sensor_connection_state["is_connected"]
 
 
-async def _tick(store: JsonStore, service: CalibrationService):
+async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Connection):
     """Main background loop - reads all sensors and updates store"""
     while True:
         try:
             state = store.get_all()
-
-            # Get database connection for sensor lookup
-            db = await db_instance.get_connection()
 
             # Read global temperature once
             try:
@@ -129,9 +127,6 @@ async def _tick(store: JsonStore, service: CalibrationService):
             except Exception as e:
                 logger.error(f"Temperature read failed: {e}")
                 temperature = 25.0  # Default fallback
-
-            # Ensure 5 sensors always exist in database
-            await ensure_five_sensors_exist(db)
 
             # Get all active sensors from database (should always be 5)
             cursor = await db.execute("""
@@ -141,6 +136,25 @@ async def _tick(store: JsonStore, service: CalibrationService):
                 ORDER BY sensor_id
             """)
             registered_sensors = await cursor.fetchall()
+            
+            # Fetch all calibrations in one query (optimization: 1 query instead of 5)
+            sensor_ids = [row[0] for row in registered_sensors]
+            calibrations_map = {}
+            if sensor_ids:
+                cursor = await db.execute("""
+                    SELECT sensor_id, phCalCoeff, slope_total
+                    FROM calibrations
+                    WHERE sensor_id IN ({}) AND status = 'completed'
+                    ORDER BY sensor_id, timestamp DESC
+                """.format(','.join(['?'] * len(sensor_ids))), sensor_ids)
+                
+                # Group by sensor_id, keeping only the most recent for each
+                seen_sensors = set()
+                for row in await cursor.fetchall():
+                    sensor_id = row[0]
+                    if sensor_id not in seen_sensors:
+                        calibrations_map[sensor_id] = row
+                        seen_sensors.add(sensor_id)
 
             # Read each sensor
             for sensor_row in registered_sensors:
@@ -177,23 +191,15 @@ async def _tick(store: JsonStore, service: CalibrationService):
                     sensor_connected = _check_sensor_connected(voltage_mv, ain_samples)
                     data_source = "real_sensor" if sensor_connected else "sensor_disconnected"
 
-                    # Get sensor calibration from database
-                    cursor = await db.execute("""
-                        SELECT phCalCoeff, slope_total
-                        FROM calibrations
-                        WHERE sensor_id = ? AND status = 'completed'
-                        ORDER BY timestamp DESC
-                        LIMIT 1
-                    """, (sensor_id,))
-                    cal_row = await cursor.fetchone()
-
+                    # Get sensor calibration from pre-fetched map (optimization)
                     phCalCoeff = []
                     is_calibrated = False
-
-                    if cal_row and cal_row[0]:
+                    cal_row = calibrations_map.get(sensor_id)
+                    
+                    if cal_row and cal_row[1]:  # cal_row[1] is phCalCoeff
                         import json
                         try:
-                            phCalCoeff = json.loads(cal_row[0])
+                            phCalCoeff = json.loads(cal_row[1])
                             is_calibrated = any(c != 0.0 for c in phCalCoeff)
                         except:
                             phCalCoeff = []
@@ -295,16 +301,28 @@ async def _tick(store: JsonStore, service: CalibrationService):
             except Exception as e:
                 logger.error(f"Error checking temperature alerts: {e}")
 
-            await db.close()
-
         except Exception as e:
             logger.error(f"Error in background tick: {e}", exc_info=True)
 
         await asyncio.sleep(settings.TICK_INTERVAL_SEC)
 
 
-def start_background_task(store: JsonStore, service: CalibrationService) -> _BgHandle:
-    task = asyncio.create_task(_tick(store, service))
+async def start_background_task(store: JsonStore, service: CalibrationService) -> _BgHandle:
+    """Start background task with persistent database connection"""
+    # Get persistent database connection for background task
+    db = await db_instance.get_connection()
+    
+    # Ensure 5 sensors exist once at startup (not every tick)
+    await ensure_five_sensors_exist(db)
+    
+    async def _tick_with_cleanup():
+        try:
+            await _tick(store, service, db)
+        finally:
+            # Return connection to pool when task stops
+            await db_instance.return_connection(db)
+    
+    task = asyncio.create_task(_tick_with_cleanup())
     return _BgHandle(task)
 
 
