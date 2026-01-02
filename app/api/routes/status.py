@@ -58,11 +58,15 @@ def get_router(store: JsonStore) -> APIRouter:
         sensors_data = await store.get_all_sensors()
         
         # Ensure all 4 sensors are in the response (even if not read yet)
+        # Filter out PH-005 and only include PH-001 to PH-004
+        filtered_sensors_data = {}
         for i in range(1, 5):
             sensor_id = f"PH-{str(i).zfill(3)}"
-            if sensor_id not in sensors_data:
+            if sensor_id in sensors_data:
+                filtered_sensors_data[sensor_id] = sensors_data[sensor_id]
+            else:
                 # Initialize with 0 values if not yet read
-                sensors_data[sensor_id] = {
+                filtered_sensors_data[sensor_id] = {
                     "sensor_id": sensor_id,
                     "pH": "0.00",
                     "voltage_mv": 0.0,
@@ -76,7 +80,7 @@ def get_router(store: JsonStore) -> APIRouter:
 
         # Count active sensors (connected) - from cache, no DB query needed
         active_sensors = sum(
-            1 for sensor in sensors_data.values()
+            1 for sensor in filtered_sensors_data.values()
             if sensor.get("connection_status") == "connected"
         )
 
@@ -110,8 +114,8 @@ def get_router(store: JsonStore) -> APIRouter:
         total_sensors = (await sensors_cursor.fetchone())[0]
 
         return {
-            # Multi-sensor data (NEW)
-            "sensors": sensors_data,
+            # Multi-sensor data (NEW) - only PH-001 to PH-004
+            "sensors": filtered_sensors_data,
             "total_sensors": total_sensors,
             "active_sensors": active_sensors,
 
@@ -177,12 +181,13 @@ def get_router(store: JsonStore) -> APIRouter:
         """Get detailed status for all sensors"""
         sensors_data = await store.get_all_sensors()
 
-        # Get sensor info from database
+        # Get sensor info from database (only PH-001 to PH-004)
         cursor = await db.execute("""
             SELECT sensor_id, friendly_name, hardware_port, 
                    connection_status, last_seen_at
             FROM sensors
             WHERE is_active = TRUE
+              AND sensor_id IN ('PH-001', 'PH-002', 'PH-003', 'PH-004')
             ORDER BY sensor_id
         """)
         db_sensors = await cursor.fetchall()

@@ -278,7 +278,7 @@ class SensorManager:
         logger.info(f"Remapped sensor {sensor_id}: {old_port} → {new_port}")
 
     async def get_all_sensors(self, db: aiosqlite.Connection) -> List[Dict]:
-        """Get all registered sensors"""
+        """Get all registered sensors (only PH-001 to PH-004)"""
         cursor = await db.execute("""
             SELECT s.*,
                    c.slope_average as last_slope,
@@ -286,7 +286,8 @@ class SensorManager:
             FROM sensors s
             LEFT JOIN calibrations c ON s.last_calibration_id = c.id
             WHERE s.is_active = TRUE
-            ORDER BY s.created_at
+              AND s.sensor_id IN ('PH-001', 'PH-002', 'PH-003', 'PH-004')
+            ORDER BY s.sensor_id
         """)
         rows = await cursor.fetchall()
         return [dict(row) for row in rows]
