@@ -39,51 +39,49 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        # Get only PH sensors (PH-001 to PH-005) from sensors table
         cursor = await db.execute("""
-                                  SELECT *
-                                  FROM devices
-                                  ORDER BY created_at DESC
-                                  """)
-        devices = await cursor.fetchall()
+            SELECT sensor_id, friendly_name, device_id, hardware_port, 
+                   connection_status, last_seen_at, sensor_type
+            FROM sensors
+            WHERE sensor_id LIKE 'PH-%' AND is_active = TRUE
+            ORDER BY sensor_id
+            LIMIT 5
+        """)
+        sensors = await cursor.fetchall()
 
-        # Get real sensor status from hardware
-        real_sensors = _get_real_sensor_status()
-
-        # Also check store for runtime status
-        state = store.get_all()
-        sensors_connected = state.get("sensors_connected", {"ph": False, "ec": False, "do": False})
+        # Get runtime sensor data from store
+        sensors_data = await store.get_all_sensors()
 
         devices_list = []
-        for device in devices:
-            device_dict = dict(device)
-            device_type = device_dict["type"].lower()
+        for sensor in sensors:
+            sensor_id = sensor[0]
+            friendly_name = sensor[1] or f"pH Sensor {sensor_id}"
+            device_id = sensor[2] or f"EPT{2000 + int(sensor_id.split('-')[1])}"
+            hardware_port = sensor[3]
+            connection_status = sensor[4]
+            last_seen_at = sensor[5]
+            sensor_type = sensor[6] or "pH Sensor"
 
-            # Update real-time status based on actual hardware detection
-            if "ph" in device_type:
-                is_connected = real_sensors.get("ph", False) or sensors_connected.get("ph", False)
-                device_dict["status"] = "Connected" if is_connected else "Disconnected"
-                if is_connected:
-                    device_dict["last_connected"] = datetime.now().isoformat()
-            elif "ec" in device_type or "conductivity" in device_type:
-                is_connected = real_sensors.get("ec", False) or sensors_connected.get("ec", False)
-                device_dict["status"] = "Connected" if is_connected else "Disconnected"
-                if is_connected:
-                    device_dict["last_connected"] = datetime.now().isoformat()
-            elif "do" in device_type:
-                is_connected = real_sensors.get("do", False) or sensors_connected.get("do", False)
-                device_dict["status"] = "Connected" if is_connected else "Disconnected"
-                if is_connected:
-                    device_dict["last_connected"] = datetime.now().isoformat()
-            elif "orp" in device_type or "redox" in device_type:
-                is_connected = real_sensors.get("orp", False)
-                device_dict["status"] = "Connected" if is_connected else "Disconnected"
-                if is_connected:
-                    device_dict["last_connected"] = datetime.now().isoformat()
-            elif "turbidity" in device_type:
-                is_connected = real_sensors.get("turbidity", False)
-                device_dict["status"] = "Connected" if is_connected else "Disconnected"
-                if is_connected:
-                    device_dict["last_connected"] = datetime.now().isoformat()
+            # Get runtime connection status from store
+            sensor_runtime = sensors_data.get(sensor_id, {})
+            runtime_status = sensor_runtime.get("connection_status", connection_status)
+            
+            # Determine if connected (online or connected status)
+            is_connected = runtime_status in ["online", "connected"]
+            
+            # Map to Device format expected by frontend
+            device_dict = {
+                "id": hash(sensor_id) % 2147483647,  # Convert sensor_id to int ID
+                "device_id": f"{sensor_id}-{device_id.split('EPT')[1] if 'EPT' in device_id else '2024'}",
+                "name": friendly_name,
+                "type": sensor_type,
+                "connection_type": "I2C",  # PH sensors use I2C
+                "status": "Connected" if is_connected else "Disconnected",
+                "last_connected": last_seen_at if (last_seen_at and is_connected) else None,
+                "firmware_version": None,
+                "battery_level": None
+            }
 
             devices_list.append(device_dict)
 
@@ -94,22 +92,32 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        # Get real sensor status
-        real_sensors = _get_real_sensor_status()
-        state = store.get_all()
-        sensors_connected = state.get("sensors_connected", {"ph": False, "ec": False, "do": False})
+        # Get only PH sensors (PH-001 to PH-005)
+        cursor = await db.execute("""
+            SELECT sensor_id, connection_status
+            FROM sensors
+            WHERE sensor_id LIKE 'PH-%' AND is_active = TRUE
+            ORDER BY sensor_id
+            LIMIT 5
+        """)
+        sensors = await cursor.fetchall()
 
-        # Count actually connected sensors
-        connected_count = sum([
-            real_sensors.get("ph", False) or sensors_connected.get("ph", False),
-            real_sensors.get("ec", False) or sensors_connected.get("ec", False),
-            real_sensors.get("do", False) or sensors_connected.get("do", False),
-            real_sensors.get("orp", False),
-            real_sensors.get("turbidity", False),
-        ])
+        # Get runtime sensor data from store
+        sensors_data = await store.get_all_sensors()
 
-        cursor = await db.execute("SELECT COUNT(*) as total FROM devices")
-        total = (await cursor.fetchone())["total"]
+        total = len(sensors)
+        connected_count = 0
+
+        for sensor in sensors:
+            sensor_id = sensor[0]
+            db_status = sensor[1]
+            
+            # Check runtime status from store
+            sensor_runtime = sensors_data.get(sensor_id, {})
+            runtime_status = sensor_runtime.get("connection_status", db_status)
+            
+            if runtime_status in ["online", "connected"]:
+                connected_count += 1
 
         disconnected = total - connected_count
 
@@ -247,42 +255,44 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
     ):
         # Perform actual hardware scan
         real_sensors = _get_real_sensor_status()
+        
+        # Get runtime sensor data from store
+        sensors_data = await store.get_all_sensors()
 
-        # Update device statuses in database based on scan
-        cursor = await db.execute("SELECT * FROM devices")
-        devices = await cursor.fetchall()
+        # Update PH sensor statuses in database based on scan
+        cursor = await db.execute("""
+            SELECT sensor_id, connection_status
+            FROM sensors
+            WHERE sensor_id LIKE 'PH-%' AND is_active = TRUE
+            ORDER BY sensor_id
+            LIMIT 5
+        """)
+        sensors = await cursor.fetchall()
 
-        for device in devices:
-            device_type = device["type"].lower()
-            is_connected = False
+        ph_detected = real_sensors.get("ph", False)
+        connected_count = 0
 
-            if "ph" in device_type:
-                is_connected = real_sensors.get("ph", False)
-            elif "ec" in device_type or "conductivity" in device_type:
-                is_connected = real_sensors.get("ec", False)
-            elif "do" in device_type:
-                is_connected = real_sensors.get("do", False)
-            elif "orp" in device_type or "redox" in device_type:
-                is_connected = real_sensors.get("orp", False)
-            elif "turbidity" in device_type:
-                is_connected = real_sensors.get("turbidity", False)
-
-            new_status = "Connected" if is_connected else "Disconnected"
-
-            # Only update if status changed
-            if device["status"] != new_status:
+        for sensor in sensors:
+            sensor_id = sensor[0]
+            current_status = sensor[1]
+            
+            # Check runtime status from store
+            sensor_runtime = sensors_data.get(sensor_id, {})
+            runtime_status = sensor_runtime.get("connection_status", current_status)
+            
+            # Determine new status (online/connected if hardware detected or runtime shows connected)
+            new_status = "online" if (ph_detected or runtime_status in ["online", "connected"]) else "offline"
+            
+            if current_status != new_status:
                 await db.execute("""
-                                 UPDATE devices
-                                 SET status         = ?,
-                                     last_connected = CASE WHEN ? = 'Connected' THEN CURRENT_TIMESTAMP ELSE last_connected END
-                                 WHERE id = ?
-                                 """, (new_status, new_status, device["id"]))
-
-                # Log the change
-                await db.execute("""
-                                 INSERT INTO device_connection_history (device_id, action, status, performed_by)
-                                 VALUES (?, ?, 'Success', ?)
-                                 """, (device["id"], new_status, current_user["id"]))
+                    UPDATE sensors
+                    SET connection_status = ?,
+                        last_seen_at = CASE WHEN ? = 'online' THEN CURRENT_TIMESTAMP ELSE last_seen_at END
+                    WHERE sensor_id = ?
+                """, (new_status, new_status, sensor_id))
+                
+                if new_status == "online":
+                    connected_count += 1
 
         await db.commit()
 
@@ -291,14 +301,14 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             user_id=current_user["id"],
             action="device_scan",
             entity_type="device",
-            new_value=f"Scanned devices - Found: pH={real_sensors.get('ph', False)}, EC={real_sensors.get('ec', False)}, DO={real_sensors.get('do', False)}",
+            new_value=f"Scanned PH sensors - Found: {connected_count}/5 connected",
             status="success"
         )
 
         return {
             "message": "Scan completed",
             "scanning": False,
-            "detected_sensors": real_sensors
+            "detected_sensors": {"ph": ph_detected, "connected_count": connected_count}
         }
 
     @router.get("/status")
