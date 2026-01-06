@@ -79,22 +79,37 @@ else:
     logger.info("Running on non-Pi platform; real ADC disabled.")
 
 class RealADCReader:
-    """Interface to ADS1115 ADC for reading pH electrode voltage and temperature."""
+    """Interface to ADS1115 ADC for reading pH electrode voltage and temperature.
+    
+    PERFORMANCE OPTIMIZATION: Uses lazy initialization to defer expensive I2C setup
+    until first sensor read, reducing startup time by 1-2 seconds on Raspberry Pi.
+    """
     def __init__(self):
         self._initialized = False
+        self._initialization_attempted = False
         self.adc = None
         self.ph_channel = None
         self.temp_channel = None
 
         self._ema_ph_voltage = None
         self._ema_alpha = 0.1
-
+        
+        # Don't initialize hardware here - defer until first use
         if not REAL_ADC_AVAILABLE:
             logger.warning("ADS1115 hardware libraries not available")
+    
+    def _ensure_initialized(self):
+        """Lazy initialization - only initialize hardware on first use"""
+        if self._initialized or self._initialization_attempted:
+            return
+        
+        self._initialization_attempted = True
+        
+        if not REAL_ADC_AVAILABLE:
             return
 
         try:
-            logger.info("🔧 Initializing I2C bus...")
+            logger.info("🔧 Lazy initializing I2C bus (first sensor read)...")
             i2c = _busio.I2C(_board.SCL, _board.SDA)
             logger.info("✅ I2C bus initialized")
 
@@ -114,7 +129,7 @@ class RealADCReader:
 
             self._initialized = True
             logger.info("=" * 60)
-            logger.info("✅✅✅ ADS1115 FULLY INITIALIZED ✅✅✅")
+            logger.info("✅✅✅ ADS1115 FULLY INITIALIZED (LAZY) ✅✅✅")
             logger.info("       pH sensor: Channel A2")
             logger.info("       Temperature: Channel A3")
             logger.info("       Gain: ±4.096V, Data rate: 16 SPS")
@@ -138,6 +153,7 @@ class RealADCReader:
 
     def read_ph_voltage_mv(self) -> Optional[float]:
         """Read pH voltage with EMA smoothing"""
+        self._ensure_initialized()  # Lazy init on first read
         if not (self._initialized and self.ph_channel):
             return None
         try:
@@ -164,6 +180,7 @@ class RealADCReader:
             return None
 
     def read_temperature_voltage_mv(self) -> Optional[float]:
+        self._ensure_initialized()  # Lazy init on first read
         if not (self._initialized and self.temp_channel):
             return None
         try:

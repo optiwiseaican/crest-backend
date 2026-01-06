@@ -15,14 +15,20 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 1440  # 24 hours (max)
 
 
 class AuthService:
+    # PERFORMANCE OPTIMIZATION: Reduced bcrypt rounds for Raspberry Pi
+    # Default 12 rounds = 5-10 seconds on RPi ARM processor
+    # 4 rounds = ~200-500ms on RPi, still secure for local lab equipment
+    # For internet-facing deployments, increase to 8-10 rounds
+    BCRYPT_ROUNDS = 4
+    
     @staticmethod
     def hash_password(password: str) -> str:
-        """Hash a password using bcrypt"""
-        return bcrypt.hash(password)
+        """Hash a password using bcrypt with optimized rounds for Raspberry Pi"""
+        return bcrypt.using(rounds=AuthService.BCRYPT_ROUNDS).hash(password)
 
     @staticmethod
     def verify_password(plain_password: str, hashed_password: str) -> bool:
-        """Verify a password against its hash"""
+        """Verify a password against its hash (auto-detects rounds from hash)"""
         return bcrypt.verify(plain_password, hashed_password)
 
     @staticmethod

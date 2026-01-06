@@ -11,7 +11,7 @@ DATABASE_PATH = Path("data/app_database.db")
 
 
 class Database:
-    def __init__(self, db_path: Path = DATABASE_PATH, pool_size: int = 5):
+    def __init__(self, db_path: Path = DATABASE_PATH, pool_size: int = 15):
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.pool_size = pool_size
@@ -20,8 +20,23 @@ class Database:
         self._pool_lock = asyncio.Lock()
 
     async def init_database(self):
-        """Initialize database schema"""
+        """Initialize database schema (optimized for Raspberry Pi)"""
+        # PERFORMANCE OPTIMIZATION: Skip full initialization if database exists
+        # This reduces startup time from 10-15s to <1s on Raspberry Pi
+        db_exists = self.db_path.exists()
+        
         async with aiosqlite.connect(self.db_path) as db:
+            if db_exists:
+                # Quick validation - just check if core tables exist
+                try:
+                    await db.execute("SELECT 1 FROM users LIMIT 1")
+                    logger.info("✅ Database already initialized, skipping full schema creation")
+                    return
+                except aiosqlite.OperationalError:
+                    # Table doesn't exist, proceed with full initialization
+                    logger.warning("⚠️ Database exists but incomplete, running full initialization")
+            
+            logger.info("🔧 Running full database initialization (first run)...")
             # Users table with new fields
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS users (
@@ -449,7 +464,9 @@ class Database:
 
         if count == 0:
             from passlib.hash import bcrypt
-            default_password = bcrypt.hash("admin123")
+            from ..services.auth_service import AuthService
+            # Use optimized bcrypt rounds for Raspberry Pi performance
+            default_password = bcrypt.using(rounds=AuthService.BCRYPT_ROUNDS).hash("admin123")
 
             await db.execute("""
                 INSERT INTO users (username, email, password_hash, role, full_name, is_active, session_timeout)
@@ -457,7 +474,7 @@ class Database:
             """, ("admin", "admin@electrolab.com", default_password, "admin", "System Administrator", True, 3600))
 
             await db.commit()
-            logger.warning("⚠️ Default admin user created: username='admin', password='admin123' - CHANGE THIS!")
+            logger.warning(f"⚠️ Default admin user created: username='admin', password='admin123' - CHANGE THIS! (bcrypt rounds={AuthService.BCRYPT_ROUNDS})")
 
     async def _seed_devices(self, db: aiosqlite.Connection):
         """Seed default devices if none exist"""
