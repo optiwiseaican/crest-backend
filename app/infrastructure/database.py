@@ -257,38 +257,8 @@ class Database:
                 )
             """)
 
-            # Devices table
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS devices (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    device_id TEXT UNIQUE NOT NULL,
-                    name TEXT NOT NULL,
-                    type TEXT NOT NULL,
-                    connection_type TEXT NOT NULL,
-                    status TEXT DEFAULT 'Disconnected',
-                    last_connected TIMESTAMP,
-                    firmware_version TEXT,
-                    battery_level REAL,
-                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                    updated_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime'))
-                )
-            """)
-
-            # Device connection history table
-            await db.execute("""
-                CREATE TABLE IF NOT EXISTS device_connection_history (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    device_id INTEGER,
-                    action TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    performed_by INTEGER,
-                    timestamp TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
-                    error_message TEXT,
-
-                    FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE,
-                    FOREIGN KEY (performed_by) REFERENCES users(id)
-                )
-            """)
+            # NOTE: Devices table removed - using sensors table instead
+            # All device functionality now uses the sensors table
 
             # ============================================
             # ALERT SYSTEM TABLES (UPDATED: added sensor_id)
@@ -371,13 +341,7 @@ class Database:
             await db.execute("CREATE INDEX IF NOT EXISTS idx_all_logs_date_time ON all_logs(date_time)")
             await db.execute("CREATE INDEX IF NOT EXISTS idx_all_logs_sensor_id ON all_logs(sensor_id)")
 
-            # Device indexes
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_devices_device_id ON devices(device_id)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(status)")
-            await db.execute(
-                "CREATE INDEX IF NOT EXISTS idx_device_history_device_id ON device_connection_history(device_id)")
-            await db.execute(
-                "CREATE INDEX IF NOT EXISTS idx_device_history_timestamp ON device_connection_history(timestamp)")
+            # NOTE: Device indexes removed - using sensor indexes instead
 
             # Alert indexes (UPDATED: added sensor_id index)
             await db.execute("CREATE INDEX IF NOT EXISTS idx_alerts_sensor_type ON alerts(sensor_type)")
@@ -396,7 +360,7 @@ class Database:
             await self._seed_default_alert_settings(db)
             await self._create_default_permissions(db)
             await self._create_default_admin(db)
-            await self._seed_devices(db)
+            # NOTE: _seed_devices removed - sensors are created by background task
 
     async def _seed_default_alert_settings(self, db: aiosqlite.Connection):
         """Seed default alert threshold settings"""
@@ -476,29 +440,7 @@ class Database:
             await db.commit()
             logger.warning(f"⚠️ Default admin user created: username='admin', password='admin123' - CHANGE THIS! (bcrypt rounds={AuthService.BCRYPT_ROUNDS})")
 
-    async def _seed_devices(self, db: aiosqlite.Connection):
-        """Seed default devices if none exist"""
-        cursor = await db.execute("SELECT COUNT(*) FROM devices")
-        count = (await cursor.fetchone())[0]
-
-        if count == 0:
-            # Only create the device entries, status will be updated dynamically
-            devices = [
-                ('PH-701-2024', 'pH Electrode PH-701', 'pH Sensor', 'I2C', 'Disconnected', 'v2.1.0', None),
-                ('EC-301-2024', 'Conductivity EC-301', 'EC Sensor', 'I2C', 'Disconnected', 'v1.8.3', None),
-                ('ORP-501-2024', 'Redox ORP-501', 'ORP Sensor', 'I2C', 'Disconnected', 'v1.5.1', None),
-                ('DO-801-2024', 'DO Sensor DO-801', 'DO Sensor', 'I2C', 'Disconnected', 'v2.0.5', None),
-                ('TB-901-2024', 'Turbidity TB-901', 'Turbidity Sensor', 'I2C', 'Disconnected', 'v1.9.2', None),
-            ]
-
-            for device in devices:
-                await db.execute("""
-                    INSERT INTO devices (device_id, name, type, connection_type, status, firmware_version, battery_level)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, device)
-
-            await db.commit()
-            logger.info("✅ Default devices seeded")
+    # NOTE: _seed_devices method removed - sensors are created by background task (ensure_four_sensors_exist)
 
     async def _initialize_pool(self):
         """Initialize connection pool"""

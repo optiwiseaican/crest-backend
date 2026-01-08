@@ -39,6 +39,7 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Get all sensors (mapped as devices for backward compatibility)"""
         # Get only PH sensors (PH-001 to PH-004) from sensors table
         cursor = await db.execute("""
             SELECT sensor_id, friendly_name, device_id, hardware_port, 
@@ -70,17 +71,19 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             # Determine if connected (online or connected status)
             is_connected = runtime_status in ["online", "connected"]
             
-            # Map to Device format expected by frontend
+            # Map sensor to device format for frontend compatibility
             device_dict = {
                 "id": hash(sensor_id) % 2147483647,  # Convert sensor_id to int ID
-                "device_id": f"{sensor_id}-{device_id.split('EPT')[1] if 'EPT' in device_id else '2024'}",
+                "device_id": sensor_id,  # Use sensor_id as device_id
                 "name": friendly_name,
                 "type": sensor_type,
                 "connection_type": "I2C",  # PH sensors use I2C
                 "status": "Connected" if is_connected else "Disconnected",
                 "last_connected": last_seen_at if (last_seen_at and is_connected) else None,
                 "firmware_version": None,
-                "battery_level": None
+                "battery_level": None,
+                "sensor_id": sensor_id,  # Include sensor_id for reference
+                "hardware_port": hardware_port
             }
 
             devices_list.append(device_dict)
@@ -92,6 +95,7 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Get sensor statistics (mapped as device statistics)"""
         # Get only PH sensors (PH-001 to PH-004)
         cursor = await db.execute("""
             SELECT sensor_id, connection_status
@@ -127,102 +131,108 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             "disconnected": disconnected
         }
 
-    @router.post("/{device_id}/connect")
-    async def connect_device(
-            device_id: str,
+    @router.post("/{sensor_id}/connect")
+    async def connect_sensor(
+            sensor_id: str,
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        cursor = await db.execute("SELECT * FROM devices WHERE device_id = ?", (device_id,))
-        device = await cursor.fetchone()
+        """Connect a sensor (update connection status)"""
+        cursor = await db.execute("SELECT * FROM sensors WHERE sensor_id = ?", (sensor_id,))
+        sensor = await cursor.fetchone()
 
-        if not device:
-            raise HTTPException(status_code=404, detail="Device not found")
+        if not sensor:
+            raise HTTPException(status_code=404, detail="Sensor not found")
 
-        # Check if device is actually available
+        # Check if sensor is actually available
         real_sensors = _get_real_sensor_status()
-        device_type = device["type"].lower()
+        sensor_type = sensor["sensor_type"].lower()
 
         is_available = False
-        if "ph" in device_type:
+        if "ph" in sensor_type:
             is_available = real_sensors.get("ph", False)
-        elif "ec" in device_type or "conductivity" in device_type:
+        elif "ec" in sensor_type or "conductivity" in sensor_type:
             is_available = real_sensors.get("ec", False)
-        elif "do" in device_type:
+        elif "do" in sensor_type:
             is_available = real_sensors.get("do", False)
-        elif "orp" in device_type or "redox" in device_type:
+        elif "orp" in sensor_type or "redox" in sensor_type:
             is_available = real_sensors.get("orp", False)
-        elif "turbidity" in device_type:
+        elif "turbidity" in sensor_type:
             is_available = real_sensors.get("turbidity", False)
 
         if not is_available:
             raise HTTPException(
                 status_code=400,
-                detail=f"Device {device['name']} is not detected on hardware. Please check physical connections."
+                detail=f"Sensor {sensor['friendly_name'] or sensor_id} is not detected on hardware. Please check physical connections."
             )
 
+        # Update sensor connection status
         await db.execute("""
-                         UPDATE devices
-                         SET status         = 'Connected',
-                             last_connected = CURRENT_TIMESTAMP
-                         WHERE device_id = ?
-                         """, (device_id,))
+            UPDATE sensors
+            SET connection_status = 'connected',
+                last_seen_at = CURRENT_TIMESTAMP
+            WHERE sensor_id = ?
+        """, (sensor_id,))
 
+        # Log to sensor_mapping_history
         await db.execute("""
-                         INSERT INTO device_connection_history (device_id, action, status, performed_by)
-                         VALUES ((SELECT id FROM devices WHERE device_id = ?), 'Connected', 'Success', ?)
-                         """, (device_id, current_user["id"]))
+            INSERT INTO sensor_mapping_history (sensor_id, old_port, new_port, mapped_by, reason)
+            VALUES (?, ?, ?, ?, ?)
+        """, (sensor_id, sensor["hardware_port"], sensor["hardware_port"], current_user["id"], "Sensor connected"))
 
         await db.commit()
 
         await AuditService.log_action(
             db=db,
             user_id=current_user["id"],
-            action="device_connect",
-            entity_type="device",
-            entity_id=device_id,
-            new_value=f"Connected to {device['name']}",
+            action="sensor_connect",
+            entity_type="sensor",
+            entity_id=sensor_id,
+            new_value=f"Connected to {sensor['friendly_name'] or sensor_id}",
             status="success"
         )
 
-        return {"message": "Device connected successfully", "device_id": device_id, "status": "Connected"}
+        return {"message": "Sensor connected successfully", "sensor_id": sensor_id, "status": "connected"}
 
-    @router.post("/{device_id}/disconnect")
-    async def disconnect_device(
-            device_id: str,
+    @router.post("/{sensor_id}/disconnect")
+    async def disconnect_sensor(
+            sensor_id: str,
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        cursor = await db.execute("SELECT * FROM devices WHERE device_id = ?", (device_id,))
-        device = await cursor.fetchone()
+        """Disconnect a sensor (update connection status)"""
+        cursor = await db.execute("SELECT * FROM sensors WHERE sensor_id = ?", (sensor_id,))
+        sensor = await cursor.fetchone()
 
-        if not device:
-            raise HTTPException(status_code=404, detail="Device not found")
+        if not sensor:
+            raise HTTPException(status_code=404, detail="Sensor not found")
 
+        # Update sensor connection status
         await db.execute("""
-                         UPDATE devices
-                         SET status = 'Disconnected'
-                         WHERE device_id = ?
-                         """, (device_id,))
+            UPDATE sensors
+            SET connection_status = 'disconnected'
+            WHERE sensor_id = ?
+        """, (sensor_id,))
 
+        # Log to sensor_mapping_history
         await db.execute("""
-                         INSERT INTO device_connection_history (device_id, action, status, performed_by)
-                         VALUES ((SELECT id FROM devices WHERE device_id = ?), 'Disconnected', 'Success', ?)
-                         """, (device_id, current_user["id"]))
+            INSERT INTO sensor_mapping_history (sensor_id, old_port, new_port, mapped_by, reason)
+            VALUES (?, ?, ?, ?, ?)
+        """, (sensor_id, sensor["hardware_port"], sensor["hardware_port"], current_user["id"], "Sensor disconnected"))
 
         await db.commit()
 
         await AuditService.log_action(
             db=db,
             user_id=current_user["id"],
-            action="device_disconnect",
-            entity_type="device",
-            entity_id=device_id,
-            new_value=f"Disconnected from {device['name']}",
+            action="sensor_disconnect",
+            entity_type="sensor",
+            entity_id=sensor_id,
+            new_value=f"Disconnected from {sensor['friendly_name'] or sensor_id}",
             status="success"
         )
 
-        return {"message": "Device disconnected successfully", "device_id": device_id, "status": "Disconnected"}
+        return {"message": "Sensor disconnected successfully", "sensor_id": sensor_id, "status": "disconnected"}
 
     @router.get("/connection-history")
     async def get_connection_history(
@@ -230,20 +240,23 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Get sensor mapping/connection history"""
         cursor = await db.execute("""
-                                  SELECT dch.id,
-                                         d.device_id,
-                                         d.name     as device_name,
-                                         dch.action,
-                                         dch.status,
-                                         u.username as performed_by,
-                                         dch.timestamp,
-                                         dch.error_message
-                                  FROM device_connection_history dch
-                                           LEFT JOIN devices d ON dch.device_id = d.id
-                                           LEFT JOIN users u ON dch.performed_by = u.id
-                                  ORDER BY dch.timestamp DESC LIMIT ?
-                                  """, (limit,))
+            SELECT smh.id,
+                   smh.sensor_id,
+                   s.friendly_name as sensor_name,
+                   smh.old_port,
+                   smh.new_port,
+                   smh.reason as action,
+                   'Success' as status,
+                   u.username as performed_by,
+                   smh.mapped_at as timestamp,
+                   NULL as error_message
+            FROM sensor_mapping_history smh
+            LEFT JOIN sensors s ON smh.sensor_id = s.sensor_id
+            LEFT JOIN users u ON smh.mapped_by = u.id
+            ORDER BY smh.mapped_at DESC LIMIT ?
+        """, (limit,))
 
         history = await cursor.fetchall()
         return {"history": [dict(h) for h in history]}
@@ -253,6 +266,7 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
+        """Scan for available sensors"""
         # Perform actual hardware scan
         real_sensors = _get_real_sensor_status()
         
@@ -299,8 +313,8 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
         await AuditService.log_action(
             db=db,
             user_id=current_user["id"],
-            action="device_scan",
-            entity_type="device",
+            action="sensor_scan",
+            entity_type="sensor",
             new_value=f"Scanned PH sensors - Found: {connected_count}/4 connected",
             status="success"
         )
@@ -334,7 +348,7 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        """Update device ID in json store"""
+        """Update device ID in json store and sensors table"""
         device_id = request.get("device_id", "").strip()
 
         if not device_id:
@@ -350,12 +364,20 @@ def get_router(store: JsonStore, get_current_user_dependency) -> APIRouter:
         # Update device ID in store
         await store.update_device_id(device_id)
 
+        # Update device_id in all sensors
+        await db.execute("""
+            UPDATE sensors
+            SET device_id = ?
+            WHERE sensor_id LIKE 'PH-%'
+        """, (device_id,))
+        await db.commit()
+
         # Log audit trail
         await AuditService.log_action(
             db=db,
             user_id=current_user["id"],
             action="device_id_update",
-            entity_type="device",
+            entity_type="sensor",
             entity_id=device_id,
             old_value=old_device_id,
             new_value=device_id,

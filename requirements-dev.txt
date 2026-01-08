@@ -1,0 +1,23 @@
+# Core FastAPI dependencies
+fastapi==0.115.14
+uvicorn==0.30.6
+aiosqlite==0.21.0
+pydantic==2.12.5
+pydantic-settings==2.5.2
+pydantic_core==2.41.5
+
+# Authentication
+passlib==1.7.4
+PyJWT==2.10.1
+python-multipart==0.0.20
+
+# Utilities
+python-dotenv==1.0.1
+python-dateutil==2.9.0
+
+# For development on macOS (Raspberry Pi packages excluded)
+# The following are optional and only needed on Raspberry Pi:
+# - Adafruit-Blinka
+# - adafruit-circuitpython-*
+# - RPi.GPIO
+# - etc.

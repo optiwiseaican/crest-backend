@@ -9,7 +9,7 @@
     "room": "25.0"
   },
   "ts": 1764223751.797913,
-  "calibration_active": false,
+  "calibration_active": true,
   "cal_mode": 5,
   "current_buffer_index": 0,
   "bufferValue": [
@@ -25,11 +25,11 @@
     10.01
   ],
   "phCalValue": [
-    1164.95,
-    1164.95,
-    1164.95,
-    1164.95,
-    1164.95
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
   ],
   "phCalValue3": [
     0.0,
@@ -38,17 +38,13 @@
   ],
   "phCalCoeff": [
     0.0,
-    11111.0,
-    1164.95,
     0.0,
-    22222.0,
-    1164.95,
     0.0,
-    33333.0,
-    1164.95,
     0.0,
-    44444.0,
-    1164.95
+    0.0,
+    0.0,
+    0.0,
+    0.0
   ],
   "phCalCoeff3": [
     0.0,
@@ -213,7 +209,7 @@
       "voltage_mv": 0.0,
       "status": "OFFLINE",
       "is_calibrated": true,
-      "calibration_active": false,
+      "calibration_active": true,
       "connection_status": "offline",
       "phCalCoeff": [
         0.0,
@@ -259,5 +255,5 @@
       "data_source": "adc_error"
     }
   },
-  "active_sensor_id": null
+  "active_sensor_id": "PH-004"
 }
