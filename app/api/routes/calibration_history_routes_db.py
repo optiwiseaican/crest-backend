@@ -218,9 +218,16 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: Optional[dict] = Depends(get_current_user_optional)
     ):
-        """Export calibration history to CSV format"""
+        """Export calibration history to CSV format (Lab User+ only)"""
         import csv
         import io
+        
+        # Check export_data permission
+        if current_user and not AuthService.has_permission(current_user["role"], "export_data"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to export data"
+            )
         
         user_id_filter = None
         if current_user and current_user["role"] == "operator":
@@ -279,10 +286,17 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: Optional[dict] = Depends(get_current_user_optional)
     ):
-        """Export calibration history to PDF format"""
+        """Export calibration history to PDF format (Lab User+ only)"""
         from ...utils.pdf_generator import PDFGenerator
         from fastapi.responses import Response
         from datetime import datetime
+        
+        # Check export_data permission
+        if current_user and not AuthService.has_permission(current_user["role"], "export_data"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to export data"
+            )
         
         user_id_filter = None
         if current_user and current_user["role"] == "operator":
