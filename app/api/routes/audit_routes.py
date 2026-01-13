@@ -424,4 +424,145 @@ def get_router(get_current_user_dependency) -> APIRouter:
             "days": days
         }
 
+    @router.get("/export")
+    async def export_audit_csv(
+            action: Optional[str] = Query(None),
+            user_id: Optional[int] = Query(None),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Export audit logs to CSV format"""
+        import csv
+        import io
+        
+        if not AuthService.check_permission(current_user["role"], "admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to export audit logs"
+            )
+
+        # Build query
+        query = """
+            SELECT al.id, al.timestamp, u.username, al.action, 
+                   al.entity_type, al.entity_id, al.status, 
+                   al.old_value, al.new_value
+            FROM audit_logs al
+            LEFT JOIN users u ON al.user_id = u.id
+            WHERE 1 = 1
+        """
+        params = []
+
+        if action:
+            query += " AND al.action = ?"
+            params.append(action)
+
+        if user_id is not None:
+            query += " AND al.user_id = ?"
+            params.append(user_id)
+
+        query += " ORDER BY al.timestamp DESC LIMIT 1000"
+
+        cursor = await db.execute(query, tuple(params))
+        rows = await cursor.fetchall()
+
+        # Generate CSV
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(['ID', 'Timestamp', 'User', 'Action', 'Entity Type', 'Entity ID', 'Status', 'Old Value', 'New Value'])
+
+        for row in rows:
+            writer.writerow(row)
+
+        csv_content = output.getvalue()
+        output.close()
+
+        await AuditService.log_action(
+            db=db,
+            user_id=current_user["id"],
+            action="audit_export",
+            entity_type="audit",
+            new_value=f"Exported {len(rows)} audit records",
+            status="success"
+        )
+
+        return {
+            "success": True,
+            "count": len(rows),
+            "csv": csv_content
+        }
+
+    @router.get("/export-pdf")
+    async def export_audit_pdf(
+            action: Optional[str] = Query(None),
+            user_id: Optional[int] = Query(None),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Export audit logs to PDF format"""
+        from ...utils.pdf_generator import PDFGenerator
+        from fastapi.responses import Response
+        from datetime import datetime
+        
+        if not AuthService.check_permission(current_user["role"], "admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to export audit logs"
+            )
+
+        # Build query
+        query = """
+            SELECT al.id, al.timestamp, u.username, al.action, 
+                   al.entity_type, al.status
+            FROM audit_logs al
+            LEFT JOIN users u ON al.user_id = u.id
+            WHERE 1 = 1
+        """
+        params = []
+
+        if action:
+            query += " AND al.action = ?"
+            params.append(action)
+
+        if user_id is not None:
+            query += " AND al.user_id = ?"
+            params.append(user_id)
+
+        query += " ORDER BY al.timestamp DESC LIMIT 1000"
+
+        cursor = await db.execute(query, tuple(params))
+        rows = await cursor.fetchall()
+
+        # Convert to list of dicts
+        audits = []
+        for row in rows:
+            audits.append({
+                "id": row[0],
+                "timestamp": row[1],
+                "user_name": row[2],
+                "action": row[3],
+                "entity_type": row[4],
+                "status": row[5]
+            })
+
+        # Generate PDF
+        pdf_gen = PDFGenerator("Audit Trail Report")
+        pdf_bytes = pdf_gen.generate_audit_pdf(audits)
+
+        await AuditService.log_action(
+            db=db,
+            user_id=current_user["id"],
+            action="audit_export_pdf",
+            entity_type="audit",
+            new_value=f"Exported {len(rows)} audit records as PDF",
+            status="success"
+        )
+
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f"attachment; filename=audit_trail_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+            }
+        )
+
     return router

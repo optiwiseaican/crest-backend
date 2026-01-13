@@ -506,6 +506,86 @@ def get_router(get_current_user_dependency) -> APIRouter:
             "csv": csv_content
         }
 
+    @router.get("/export-pdf")
+    async def export_logs_pdf(
+            temporary: bool = Query(False, description="Export temporary logs only"),
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Export logs to PDF format"""
+        from ...utils.pdf_generator import PDFGenerator
+        from fastapi.responses import Response
+        from datetime import datetime
+        
+        table = "temporary_logs" if temporary else "all_logs"
+
+        where_clauses = []
+        params = []
+
+        if current_user["role"] == "operator":
+            where_clauses.append("user_id = ?")
+            params.append(current_user["id"])
+
+        if sensor_id:
+            where_clauses.append("sensor_id = ?")
+            params.append(sensor_id)
+
+        where_clause = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+        query = f"""
+            SELECT id, date_time, user_name, ph, temperature,
+                   field1, field2, field3,
+                   custom_field_1, custom_field_2, mode, sensor_id
+            FROM {table}
+            {where_clause}
+            ORDER BY date_time DESC
+            LIMIT 1000
+        """
+
+        cursor = await db.execute(query, tuple(params))
+        rows = await cursor.fetchall()
+
+        # Convert rows to list of dicts
+        logs = []
+        for row in rows:
+            logs.append({
+                "id": row[0],
+                "date_time": row[1],
+                "user_name": row[2],
+                "ph": row[3],
+                "temperature": row[4],
+                "field1": row[5],
+                "field2": row[6],
+                "field3": row[7],
+                "custom_field_1": row[8],
+                "custom_field_2": row[9],
+                "mode": row[10],
+                "sensor_id": row[11]
+            })
+
+        # Generate PDF
+        pdf_gen = PDFGenerator("Sensor Logs Report")
+        pdf_bytes = pdf_gen.generate_logs_pdf(logs, sensor_id=sensor_id)
+
+        await AuditService.log_action(
+            db=db,
+            user_id=current_user["id"],
+            action="logs_export_pdf",
+            entity_type="log",
+            new_value=f"Exported {len(rows)} logs as PDF from {table}" + (f" for sensor {sensor_id}" if sensor_id else ""),
+            status="success"
+        )
+
+        # Return PDF as response
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f"attachment; filename=logs_{sensor_id or 'all'}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+            }
+        )
+
     @router.get("/stats")
     async def get_log_stats(
             sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),

@@ -211,4 +211,125 @@ def get_router(get_current_user_dependency) -> APIRouter:
 
         return stats
 
+    @router.get("/export")
+    async def export_calibrations_csv(
+            device_id: Optional[str] = Query(None, description="Filter by device ID"),
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: Optional[dict] = Depends(get_current_user_optional)
+    ):
+        """Export calibration history to CSV format"""
+        import csv
+        import io
+        
+        user_id_filter = None
+        if current_user and current_user["role"] == "operator":
+            user_id_filter = current_user["id"]
+
+        calibrations = await CalibrationHistoryStore.get_all_calibrations(
+            db=db,
+            device_id=device_id,
+            sensor_id=sensor_id,
+            user_id=user_id_filter,
+            limit=1000
+        )
+
+        # Generate CSV
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(['ID', 'Date', 'Sensor ID', 'Device ID', 'Mode', 'Temperature (°C)', 
+                        'Slope Average (%)', 'Performed By', 'Notes'])
+
+        for cal in calibrations:
+            writer.writerow([
+                cal.get('id', ''),
+                cal.get('timestamp', '')[:19],
+                cal.get('sensor_id', 'N/A'),
+                cal.get('device_id', ''),
+                cal.get('mode', ''),
+                f"{cal.get('temperature', 0):.1f}",
+                f"{cal.get('slope_average', 0):.2f}",
+                cal.get('performed_by_username', 'Unknown'),
+                cal.get('notes', '')
+            ])
+
+        csv_content = output.getvalue()
+        output.close()
+
+        if current_user:
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="calibration_export",
+                entity_type="calibration",
+                new_value=f"Exported {len(calibrations)} calibration records",
+                status="success"
+            )
+
+        return {
+            "success": True,
+            "count": len(calibrations),
+            "csv": csv_content
+        }
+
+    @router.get("/export-pdf")
+    async def export_calibrations_pdf(
+            device_id: Optional[str] = Query(None, description="Filter by device ID"),
+            sensor_id: Optional[str] = Query(None, description="Filter by sensor ID"),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: Optional[dict] = Depends(get_current_user_optional)
+    ):
+        """Export calibration history to PDF format"""
+        from ...utils.pdf_generator import PDFGenerator
+        from fastapi.responses import Response
+        from datetime import datetime
+        
+        user_id_filter = None
+        if current_user and current_user["role"] == "operator":
+            user_id_filter = current_user["id"]
+
+        calibrations = await CalibrationHistoryStore.get_all_calibrations(
+            db=db,
+            device_id=device_id,
+            sensor_id=sensor_id,
+            user_id=user_id_filter,
+            limit=1000
+        )
+
+        # Convert to format expected by PDF generator
+        cal_data = []
+        for cal in calibrations:
+            cal_data.append({
+                "id": cal.get('id', ''),
+                "timestamp": cal.get('timestamp', ''),
+                "sensor_id": cal.get('sensor_id', 'N/A'),
+                "calibration_type": cal.get('mode', ''),
+                "ph_value": 0.0,  # Not stored in current schema
+                "slope": cal.get('slope_average', 0),
+                "offset": 0.0,  # Not stored in current schema
+                "status": "completed"
+            })
+
+        # Generate PDF
+        pdf_gen = PDFGenerator("Calibration History Report")
+        pdf_bytes = pdf_gen.generate_calibration_pdf(cal_data)
+
+        if current_user:
+            await AuditService.log_action(
+                db=db,
+                user_id=current_user["id"],
+                action="calibration_export_pdf",
+                entity_type="calibration",
+                new_value=f"Exported {len(calibrations)} calibration records as PDF",
+                status="success"
+            )
+
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f"attachment; filename=calibration_history_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
+            }
+        )
+
     return router
