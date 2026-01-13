@@ -244,7 +244,7 @@ class ThermalPrinter:
 
             # Format data
             timestamp_str = timestamp.strftime("%d-%m-%y  %H.%M.%S")
-            formatted_log_id = f"ID-{str(log_id).zfill(4)}"
+            formatted_log_id = f"ID-{str(log_id).zfill(3)}"
 
             # Initialize printer
             self._write(b'\x1B\x40')  # ESC @ - Reset
@@ -255,24 +255,33 @@ class ThermalPrinter:
             self._write(b'\x1B\x74\x02')
             time.sleep(0.1)
 
-            # Build receipt header/body
+            # Build receipt header/body with proper alignment
             self._write("=" * 32 + "\n")
-            self._write(f"Log ID      : {formatted_log_id}\n")
-            self._write(f"Timestamp   : {timestamp_str}\n")
-            self._write(f"Project     : {project_name}\n")
-            self._write(f"Sensor      : {sensor_name}\n")
-            self._write(f"pH Value    : {ph_value:.2f} pH\n")
+            self._write(f"Log ID    : {formatted_log_id}\n")
+            self._write(f"Timestamp : {timestamp_str}\n")
+            
+            # Truncate project name if too long (max 20 chars)
+            project_display = project_name[:20] if len(project_name) > 20 else project_name
+            self._write(f"Project   : {project_display}\n")
+            
+            # Truncate sensor name if too long (max 20 chars)
+            sensor_display = sensor_name[:20] if len(sensor_name) > 20 else sensor_name
+            self._write(f"Sensor    : {sensor_display}\n")
+            
+            self._write(f"pH Value  : {ph_value:.2f} pH\n")
             self._write("\n")
 
             # TEMPERATURE LINE FIX:
             # We send the string up to the symbol, then the raw byte \xF8 (degree), then 'C'
-            self._write(f"Temperature : {temperature:.1f}".encode('ascii'))
+            self._write(f"Temp      : {temperature:.1f}".encode('ascii'))
             self._write(b'\xF8')  # Raw byte for degree symbol in PC437/PC850
             self._write(b'C\n')
 
-            self._write(f"User        : {user_name}\n")
+            # Truncate user name if too long (max 20 chars)
+            user_display = user_name[:20] if len(user_name) > 20 else user_name
+            self._write(f"User      : {user_display}\n")
             self._write("\n")
-            self._write("    Powered by: NxGen pHp DT+\n")
+            self._write("  Powered by: NxGen pHp DT+\n")
             self._write("=" * 32 + "\n")
 
             # Final paper feed
