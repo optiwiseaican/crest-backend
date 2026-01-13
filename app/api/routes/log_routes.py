@@ -448,7 +448,13 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        """Export logs to CSV format"""
+        """Export logs to CSV format (Lab User+ only)"""
+        # Check export_data permission
+        if not AuthService.has_permission(current_user["role"], "export_data"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to export data"
+            )
         table = "temporary_logs" if temporary else "all_logs"
 
         where_clauses = []
@@ -513,7 +519,13 @@ def get_router(get_current_user_dependency) -> APIRouter:
             db: aiosqlite.Connection = Depends(get_db),
             current_user: dict = Depends(get_current_user_dependency)
     ):
-        """Export logs to PDF format"""
+        """Export logs to PDF format (Lab User+ only)"""
+        # Check export_data permission
+        if not AuthService.has_permission(current_user["role"], "export_data"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to export data"
+            )
         from ...utils.pdf_generator import PDFGenerator
         from fastapi.responses import Response
         from datetime import datetime

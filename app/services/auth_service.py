@@ -229,12 +229,100 @@ class AuthService:
                 "remaining_seconds": 0
             }
 
+    # Role-Based Access Control (RBAC) Permissions Matrix
+    ROLE_PERMISSIONS = {
+        'viewer': {
+            'view_live_data': True,
+            'view_historical_data': True,
+            'view_device_status': True,
+            'view_calibration_reports': True,
+            'view_audit_trail': True,
+            'perform_calibration': False,
+            'add_sample_metadata': False,
+            'export_data': False,
+            'reconnect_sensor': False,
+            'acknowledge_alerts': False,
+            'manage_users': False,
+            'assign_roles': False,
+            'configure_device': False,
+            'print_reports': False,
+            'firmware_update': False,
+        },
+        'operator': {  # Lab User role
+            'view_live_data': True,
+            'view_historical_data': True,
+            'view_device_status': True,
+            'view_calibration_reports': True,
+            'view_audit_trail': True,
+            'perform_calibration': True,
+            'add_sample_metadata': True,
+            'export_data': True,
+            'reconnect_sensor': True,
+            'acknowledge_alerts': True,
+            'print_reports': True,
+            'manage_users': False,
+            'assign_roles': False,
+            'configure_device': False,
+            'firmware_update': False,
+        },
+        'admin': {  # Full access
+            'view_live_data': True,
+            'view_historical_data': True,
+            'view_device_status': True,
+            'view_calibration_reports': True,
+            'view_audit_trail': True,
+            'perform_calibration': True,
+            'add_sample_metadata': True,
+            'export_data': True,
+            'reconnect_sensor': True,
+            'acknowledge_alerts': True,
+            'manage_users': True,
+            'assign_roles': True,
+            'configure_device': True,
+            'print_reports': True,
+            'firmware_update': True,
+        },
+        'super_admin': {  # Same as admin
+            'view_live_data': True,
+            'view_historical_data': True,
+            'view_device_status': True,
+            'view_calibration_reports': True,
+            'view_audit_trail': True,
+            'perform_calibration': True,
+            'add_sample_metadata': True,
+            'export_data': True,
+            'reconnect_sensor': True,
+            'acknowledge_alerts': True,
+            'manage_users': True,
+            'assign_roles': True,
+            'configure_device': True,
+            'print_reports': True,
+            'firmware_update': True,
+        }
+    }
+
+    @staticmethod
+    def has_permission(user_role: str, permission: str) -> bool:
+        """
+        Check if a user role has a specific permission
+        
+        Args:
+            user_role: The role of the user (viewer, operator, admin, super_admin)
+            permission: The permission to check (e.g., 'export_data', 'perform_calibration')
+        
+        Returns:
+            bool: True if the role has the permission, False otherwise
+        """
+        role_perms = AuthService.ROLE_PERMISSIONS.get(user_role, {})
+        return role_perms.get(permission, False)
+
     @staticmethod
     def check_permission(user_role: str, required_role: str) -> bool:
-        """Check if user has required permission"""
+        """Check if user has required permission (legacy hierarchical check)"""
         role_hierarchy = {
+            "super_admin": 4,
             "admin": 3,
-            "lab_tech": 2,
+            "operator": 2,
             "viewer": 1
         }
 
