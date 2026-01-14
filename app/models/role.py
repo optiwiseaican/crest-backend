@@ -68,6 +68,7 @@ class Permission:
 
 # Available permissions with labels and descriptions
 AVAILABLE_PERMISSIONS = [
+    # Data Access (View)
     Permission(
         key='view_live_data',
         label='View live pH readings',
@@ -98,6 +99,20 @@ AVAILABLE_PERMISSIONS = [
         description='View system audit logs',
         category='Data Access'
     ),
+    Permission(
+        key='view_sensor_details',
+        label='View sensor details',
+        description='Access detailed sensor information and metrics',
+        category='Data Access'
+    ),
+    Permission(
+        key='view_alert_history',
+        label='View alert history',
+        description='Access historical alert records',
+        category='Data Access'
+    ),
+    
+    # Operations (Actions)
     Permission(
         key='perform_calibration',
         label='Perform calibration',
@@ -135,6 +150,32 @@ AVAILABLE_PERMISSIONS = [
         category='Operations'
     ),
     Permission(
+        key='create_manual_logs',
+        label='Create manual logs',
+        description='Manually create data log entries',
+        category='Operations'
+    ),
+    Permission(
+        key='delete_logs',
+        label='Delete logs',
+        description='Delete historical data logs',
+        category='Operations'
+    ),
+    Permission(
+        key='edit_sensor_settings',
+        label='Edit sensor settings',
+        description='Modify sensor configuration and parameters',
+        category='Operations'
+    ),
+    Permission(
+        key='configure_alerts',
+        label='Configure alerts',
+        description='Set up and modify alert thresholds and rules',
+        category='Operations'
+    ),
+    
+    # Administration
+    Permission(
         key='manage_users',
         label='Add / edit / disable users',
         description='Manage user accounts',
@@ -156,6 +197,30 @@ AVAILABLE_PERMISSIONS = [
         key='firmware_update',
         label='Firmware / software update',
         description='Update device firmware and software',
+        category='Administration'
+    ),
+    Permission(
+        key='manage_roles',
+        label='Manage roles',
+        description='Create, edit, and delete user roles',
+        category='Administration'
+    ),
+    Permission(
+        key='view_system_logs',
+        label='View system logs',
+        description='Access system-level logs and diagnostics',
+        category='Administration'
+    ),
+    Permission(
+        key='backup_restore_data',
+        label='Backup / restore data',
+        description='Perform database backup and restore operations',
+        category='Administration'
+    ),
+    Permission(
+        key='configure_network',
+        label='Configure network settings',
+        description='Modify network and connectivity settings',
         category='Administration'
     ),
 ]
