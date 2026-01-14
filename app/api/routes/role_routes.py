@@ -1,13 +1,37 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Header
 from pydantic import BaseModel
 from typing import List, Optional
 import aiosqlite
 
-from ..infrastructure.database import get_db
-from ..services.role_service import RoleService
-from ..services.auth_service import AuthService, get_current_user_dependency
+from ...infrastructure.database import get_db
+from ...services.role_service import RoleService
+from ...services.auth_service import AuthService
 
 router = APIRouter(prefix="/api/roles", tags=["roles"])
+
+
+# Dependency to get current authenticated user
+async def get_current_user(
+    authorization: Optional[str] = Header(None),
+    db: aiosqlite.Connection = Depends(get_db)
+):
+    """Dependency to get current authenticated user"""
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated"
+        )
+
+    token = authorization.replace("Bearer ", "")
+    user = await AuthService.get_current_user(db, token)
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token"
+        )
+
+    return user
 
 
 # Request/Response Models
@@ -31,7 +55,7 @@ class UpdatePermissionsRequest(BaseModel):
 @router.get("")
 async def get_all_roles(
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user_dependency)
+    current_user: dict = Depends(get_current_user)
 ):
     """Get all roles (Admin only)"""
     # Check if user has permission to view roles
@@ -49,7 +73,7 @@ async def get_all_roles(
 async def get_role(
     role_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user_dependency)
+    current_user: dict = Depends(get_current_user)
 ):
     """Get a specific role by ID (Admin only)"""
     if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
@@ -72,7 +96,7 @@ async def get_role(
 async def create_role(
     request: CreateRoleRequest,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user_dependency)
+    current_user: dict = Depends(get_current_user)
 ):
     """Create a new custom role (Admin only)"""
     if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
@@ -127,7 +151,7 @@ async def update_role(
     role_id: int,
     request: UpdateRoleRequest,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user_dependency)
+    current_user: dict = Depends(get_current_user)
 ):
     """Update role details (Admin only)"""
     if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
@@ -174,7 +198,7 @@ async def update_role(
 async def delete_role(
     role_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user_dependency)
+    current_user: dict = Depends(get_current_user)
 ):
     """Delete a custom role (Admin only, cannot delete predefined roles)"""
     if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
@@ -216,7 +240,7 @@ async def delete_role(
 async def get_role_permissions(
     role_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user_dependency)
+    current_user: dict = Depends(get_current_user)
 ):
     """Get permissions for a specific role"""
     if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
@@ -234,7 +258,7 @@ async def update_role_permissions(
     role_id: int,
     request: UpdatePermissionsRequest,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user_dependency)
+    current_user: dict = Depends(get_current_user)
 ):
     """Update permissions for a role (Admin only)"""
     if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
@@ -278,7 +302,7 @@ async def update_role_permissions(
 
 @router.get("/permissions/available")
 async def get_available_permissions(
-    current_user: dict = Depends(get_current_user_dependency)
+    current_user: dict = Depends(get_current_user)
 ):
     """Get all available permissions"""
     permissions = RoleService.get_all_permissions()
