@@ -25,6 +25,7 @@ from .api.routes import calibration_history_routes_db
 from .api.routes import log_routes
 from .api.routes import device_routes
 from .api.routes import sensor_routes  # NEW: Multi-sensor routes
+from .api.routes import role_routes  # NEW: Role management routes
 from .hardware.thermal_printer import get_printer
 
 
@@ -143,6 +144,12 @@ def create_app() -> FastAPI:
     app.include_router(
         alert_routes.get_router(get_current_user_dependency=get_current_user),
         tags=["alerts"]
+    )
+
+    # NEW: Role management routes
+    app.include_router(
+        role_routes.router,
+        tags=["roles"]
     )
 
     @app.get("/")
