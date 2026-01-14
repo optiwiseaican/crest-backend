@@ -529,11 +529,16 @@ class Database:
             from ..services.auth_service import AuthService
             # Use optimized bcrypt rounds for Raspberry Pi performance
             default_password = bcrypt.using(rounds=AuthService.BCRYPT_ROUNDS).hash("admin123")
+            
+            # Get admin role_id
+            cursor = await db.execute("SELECT id FROM roles WHERE name = 'admin'")
+            admin_role = await cursor.fetchone()
+            admin_role_id = admin_role['id'] if admin_role else None
 
             await db.execute("""
-                INSERT INTO users (username, email, password_hash, role, full_name, is_active, session_timeout)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, ("admin", "admin@electrolab.com", default_password, "admin", "System Administrator", True, 3600))
+                INSERT INTO users (username, email, password_hash, role, role_id, full_name, is_active, session_timeout)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, ("admin", "admin@electrolab.com", default_password, "admin", admin_role_id, "System Administrator", True, 3600))
 
             await db.commit()
             logger.warning(f"⚠️ Default admin user created: username='admin', password='admin123' - CHANGE THIS! (bcrypt rounds={AuthService.BCRYPT_ROUNDS})")
