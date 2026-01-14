@@ -37,6 +37,32 @@ class Database:
                     logger.warning("⚠️ Database exists but incomplete, running full initialization")
             
             logger.info("🔧 Running full database initialization (first run)...")
+            
+            # Roles table (new dynamic RBAC system)
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS roles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT UNIQUE NOT NULL,
+                    display_name TEXT NOT NULL,
+                    description TEXT,
+                    is_predefined BOOLEAN DEFAULT 0,
+                    is_active BOOLEAN DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    updated_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime'))
+                )
+            """)
+            
+            # Role permissions table
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS role_permissions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+                    permission_key TEXT NOT NULL,
+                    is_granted BOOLEAN DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT (STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime')),
+                    UNIQUE(role_id, permission_key)
+                )
+            """)
             # Users table with new fields
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS users (
@@ -44,7 +70,8 @@ class Database:
                     username TEXT UNIQUE NOT NULL,
                     email TEXT UNIQUE NOT NULL,
                     password_hash TEXT NOT NULL,
-                    role TEXT NOT NULL CHECK (role IN ('admin', 'lab_tech', 'viewer')),
+                    role TEXT,
+                    role_id INTEGER REFERENCES roles(id),
                     full_name TEXT,
                     is_active BOOLEAN DEFAULT TRUE,
                     biometric_enrolled BOOLEAN DEFAULT FALSE,
@@ -358,6 +385,7 @@ class Database:
 
             # Seed default data
             await self._seed_default_alert_settings(db)
+            await self._create_default_roles(db)  # Create roles first
             await self._create_default_permissions(db)
             await self._create_default_admin(db)
             # NOTE: _seed_devices removed - sensors are created by background task
@@ -420,6 +448,76 @@ class Database:
 
         await db.commit()
         logger.info("✅ Default permissions created")
+    
+    async def _create_default_roles(self, db: aiosqlite.Connection):
+        """Create default roles (Admin, Lab Manager, Viewer) with their permissions"""
+        cursor = await db.execute("SELECT COUNT(*) FROM roles")
+        count = (await cursor.fetchone())[0]
+        
+        if count > 0:
+            logger.info("Roles already exist, skipping role creation")
+            return
+        
+        # Define default roles with their permissions
+        ENHANCED_ROLES = {
+            'admin': {
+                'display_name': 'Admin',
+                'description': 'Full access to all system functionalities and configurations',
+                'permissions': [
+                    'view_live_data', 'view_historical_data', 'view_device_status',
+                    'view_calibration_reports', 'view_audit_trail', 'view_sensor_details',
+                    'view_alert_history', 'perform_calibration', 'add_sample_metadata',
+                    'export_data', 'reconnect_sensor', 'acknowledge_alerts',
+                    'print_reports', 'create_manual_logs', 'delete_logs',
+                    'edit_sensor_settings', 'configure_alerts', 'manage_users',
+                    'assign_roles', 'configure_device', 'firmware_update',
+                    'manage_roles', 'view_system_logs', 'backup_restore_data',
+                    'configure_network'
+                ]
+            },
+            'lab_manager': {
+                'display_name': 'Lab Manager',
+                'description': 'Manage lab operations, calibration, and data management',
+                'permissions': [
+                    'view_live_data', 'view_historical_data', 'view_device_status',
+                    'view_calibration_reports', 'view_audit_trail', 'view_sensor_details',
+                    'view_alert_history', 'perform_calibration', 'add_sample_metadata',
+                    'export_data', 'reconnect_sensor', 'acknowledge_alerts',
+                    'print_reports', 'create_manual_logs', 'delete_logs',
+                    'edit_sensor_settings', 'configure_alerts'
+                ]
+            },
+            'viewer': {
+                'display_name': 'Viewer',
+                'description': 'View and export reports, limited data access',
+                'permissions': [
+                    'view_live_data', 'view_historical_data', 'view_device_status',
+                    'view_calibration_reports', 'view_audit_trail', 'view_sensor_details',
+                    'view_alert_history'
+                ]
+            }
+        }
+        
+        for role_name, role_data in ENHANCED_ROLES.items():
+            # Insert role
+            cursor = await db.execute("""
+                INSERT INTO roles (name, display_name, description, is_predefined, is_active)
+                VALUES (?, ?, ?, ?, ?)
+            """, (role_name, role_data['display_name'], role_data['description'], True, True))
+            
+            role_id = cursor.lastrowid
+            
+            # Insert permissions for this role
+            for permission_key in role_data['permissions']:
+                await db.execute("""
+                    INSERT INTO role_permissions (role_id, permission_key, is_granted)
+                    VALUES (?, ?, ?)
+                """, (role_id, permission_key, True))
+            
+            logger.info(f"✅ Created role: {role_data['display_name']} with {len(role_data['permissions'])} permissions")
+        
+        await db.commit()
+        logger.info("✅ Default roles created successfully")
 
     async def _create_default_admin(self, db: aiosqlite.Connection):
         """Create default admin user if no users exist"""
