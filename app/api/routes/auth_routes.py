@@ -497,6 +497,24 @@ def get_router() -> APIRouter:
 
         return dict(user)
 
+    @router.get("/users/{user_id}/permissions")
+    async def get_user_permissions(
+            user_id: int,
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user)
+    ):
+        """Get user's permissions from their role"""
+        # Users can only get their own permissions, or admin can get anyone's
+        if user_id != current_user["id"]:
+            if not AuthService.check_permission(current_user["role"], "admin"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Not authorized"
+                )
+
+        permissions = await AuthService.get_user_permissions(db, user_id)
+        return {"permissions": permissions}
+
     @router.get("/permissions")
     async def get_module_permissions(
             db: aiosqlite.Connection = Depends(get_db),
