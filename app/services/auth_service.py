@@ -229,92 +229,54 @@ class AuthService:
                 "remaining_seconds": 0
             }
 
-    # Role-Based Access Control (RBAC) Permissions Matrix
-    ROLE_PERMISSIONS = {
-        'viewer': {
-            'view_live_data': True,
-            'view_historical_data': True,
-            'view_device_status': True,
-            'view_calibration_reports': True,
-            'view_audit_trail': True,
-            'perform_calibration': False,
-            'add_sample_metadata': False,
-            'export_data': False,
-            'reconnect_sensor': False,
-            'acknowledge_alerts': False,
-            'manage_users': False,
-            'assign_roles': False,
-            'configure_device': False,
-            'print_reports': False,
-            'firmware_update': False,
-        },
-        'operator': {  # Lab User role
-            'view_live_data': True,
-            'view_historical_data': True,
-            'view_device_status': True,
-            'view_calibration_reports': True,
-            'view_audit_trail': True,
-            'perform_calibration': True,
-            'add_sample_metadata': True,
-            'export_data': True,
-            'reconnect_sensor': True,
-            'acknowledge_alerts': True,
-            'print_reports': True,
-            'manage_users': False,
-            'assign_roles': False,
-            'configure_device': False,
-            'firmware_update': False,
-        },
-        'admin': {  # Full access
-            'view_live_data': True,
-            'view_historical_data': True,
-            'view_device_status': True,
-            'view_calibration_reports': True,
-            'view_audit_trail': True,
-            'perform_calibration': True,
-            'add_sample_metadata': True,
-            'export_data': True,
-            'reconnect_sensor': True,
-            'acknowledge_alerts': True,
-            'manage_users': True,
-            'assign_roles': True,
-            'configure_device': True,
-            'print_reports': True,
-            'firmware_update': True,
-        },
-        'super_admin': {  # Same as admin
-            'view_live_data': True,
-            'view_historical_data': True,
-            'view_device_status': True,
-            'view_calibration_reports': True,
-            'view_audit_trail': True,
-            'perform_calibration': True,
-            'add_sample_metadata': True,
-            'export_data': True,
-            'reconnect_sensor': True,
-            'acknowledge_alerts': True,
-            'manage_users': True,
-            'assign_roles': True,
-            'configure_device': True,
-            'print_reports': True,
-            'firmware_update': True,
-        }
-    }
+    # Dynamic RBAC - Load permissions from database
+    @staticmethod
+    async def get_user_permissions(db: aiosqlite.Connection, user_id: int) -> list[str]:
+        """Get all permissions for a user based on their role"""
+        cursor = await db.execute("""
+            SELECT rp.permission_key
+            FROM users u
+            JOIN roles r ON u.role_id = r.id
+            JOIN role_permissions rp ON r.id = rp.role_id
+            WHERE u.id = ? AND rp.is_granted = 1 AND r.is_active = 1
+        """, (user_id,))
+        rows = await cursor.fetchall()
+        return [row['permission_key'] for row in rows]
 
     @staticmethod
-    def has_permission(user_role: str, permission: str) -> bool:
+    async def has_permission(db: aiosqlite.Connection, user_id: int, permission_key: str) -> bool:
+        """Check if a user has a specific permission (database-driven)"""
+        permissions = await AuthService.get_user_permissions(db, user_id)
+        return permission_key in permissions
+
+    @staticmethod
+    def has_specific_permission(role: str, permission: str) -> bool:
         """
-        Check if a user role has a specific permission
-        
-        Args:
-            user_role: The role of the user (viewer, operator, admin, super_admin)
-            permission: The permission to check (e.g., 'export_data', 'perform_calibration')
-        
-        Returns:
-            bool: True if the role has the permission, False otherwise
+        DEPRECATED: Legacy method for hardcoded permissions.
+        Use has_permission() with database instead.
+        Kept for backward compatibility with frontend until migration complete.
         """
-        role_perms = AuthService.ROLE_PERMISSIONS.get(user_role, {})
-        return role_perms.get(permission, False)
+        # Hardcoded fallback for legacy code
+        legacy_permissions = {
+            'viewer': {
+                'view_live_data', 'view_historical_data', 'view_device_status',
+                'view_calibration_reports', 'view_audit_trail'
+            },
+            'operator': {
+                'view_live_data', 'view_historical_data', 'view_device_status',
+                'view_calibration_reports', 'view_audit_trail', 'perform_calibration',
+                'add_sample_metadata', 'export_data', 'reconnect_sensor',
+                'acknowledge_alerts', 'print_reports'
+            },
+            'admin': {
+                'view_live_data', 'view_historical_data', 'view_device_status',
+                'view_calibration_reports', 'view_audit_trail', 'perform_calibration',
+                'add_sample_metadata', 'export_data', 'reconnect_sensor',
+                'acknowledge_alerts', 'manage_users', 'assign_roles',
+                'configure_device', 'print_reports', 'firmware_update'
+            }
+        }
+        return permission in legacy_permissions.get(role, set())
 
     @staticmethod
     def check_permission(user_role: str, required_role: str) -> bool:

@@ -128,7 +128,7 @@
       "voltage_mv": 0.0,
       "status": "OFFLINE",
       "is_calibrated": true,
-      "calibration_active": false,
+      "calibration_active": true,
       "connection_status": "offline",
       "phCalCoeff": [
         0.0,
@@ -209,7 +209,7 @@
       "voltage_mv": 0.0,
       "status": "OFFLINE",
       "is_calibrated": true,
-      "calibration_active": true,
+      "calibration_active": false,
       "connection_status": "offline",
       "phCalCoeff": [
         0.0,
@@ -255,5 +255,5 @@
       "data_source": "adc_error"
     }
   },
-  "active_sensor_id": "PH-004"
+  "active_sensor_id": "PH-001"
 }
