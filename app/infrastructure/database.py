@@ -533,7 +533,7 @@ class Database:
             # Get admin role_id
             cursor = await db.execute("SELECT id FROM roles WHERE name = 'admin'")
             admin_role = await cursor.fetchone()
-            admin_role_id = admin_role['id'] if admin_role else None
+            admin_role_id = admin_role[0] if admin_role else None
 
             await db.execute("""
                 INSERT INTO users (username, email, password_hash, role, role_id, full_name, is_active, session_timeout)
