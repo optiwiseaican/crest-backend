@@ -197,6 +197,73 @@ def get_router() -> APIRouter:
 
         return session_status
 
+    @router.post("/session/refresh")
+    async def refresh_session(
+            authorization: Optional[str] = Header(None),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user)
+    ):
+        """
+        Refresh/extend current session
+        
+        Returns new token with fresh expiration time
+        """
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Not authenticated"
+            )
+
+        old_token = authorization.replace("Bearer ", "")
+        
+        # Get user's session timeout setting
+        session_timeout = current_user.get("session_timeout", 3600)
+        
+        # Create new token with fresh expiration
+        new_token = AuthService.create_access_token(
+            data={
+                "user_id": current_user["id"],
+                "username": current_user["username"],
+                "role": current_user["role"]
+            },
+            session_timeout=session_timeout
+        )
+        
+        # Invalidate old session
+        await db.execute(
+            "UPDATE sessions SET is_active = FALSE WHERE token = ?",
+            (old_token,)
+        )
+        
+        # Create new session
+        await AuthService.create_session(
+            db,
+            current_user["id"],
+            new_token,
+            session_timeout=session_timeout
+        )
+        
+        await AuditService.log_action(
+            db=db,
+            user_id=current_user["id"],
+            action="session_refresh",
+            entity_type="session",
+            new_value=f"Session extended by {session_timeout}s",
+            status="success"
+        )
+        
+        # Calculate new expires_at
+        from datetime import datetime, timedelta
+        expires_at = (datetime.utcnow() + timedelta(seconds=session_timeout)).isoformat() + "Z"
+        
+        return {
+            "access_token": new_token,
+            "token_type": "bearer",
+            "session_timeout": session_timeout,
+            "expires_at": expires_at,
+            "message": "Session refreshed successfully"
+        }
+
     @router.get("/me")
     async def get_me(current_user: dict = Depends(get_current_user)):
         """Get current user information with session details"""
