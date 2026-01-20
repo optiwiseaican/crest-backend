@@ -36,6 +36,7 @@ class UpdateUserRequest(BaseModel):
     role: Optional[str] = None
     session_timeout: Optional[int] = None
     biometric_enrolled: Optional[bool] = None
+    is_active: Optional[bool] = None
 
 
 class UserStatsResponse(BaseModel):
@@ -417,6 +418,24 @@ def get_router() -> APIRouter:
         if request.biometric_enrolled is not None:
             updates.append("biometric_enrolled = ?")
             values.append(request.biometric_enrolled)
+
+        if request.is_active is not None:
+            # Prevent users from deactivating themselves
+            if user_id == current_user["id"] and not request.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot deactivate your own account"
+                )
+            updates.append("is_active = ?")
+            values.append(request.is_active)
+            
+            # If deactivating user, logout all their active sessions
+            if not request.is_active:
+                await db.execute(
+                    "UPDATE sessions SET is_active = FALSE WHERE user_id = ?",
+                    (user_id,)
+                )
+                await db.commit()
 
         if not updates:
             raise HTTPException(

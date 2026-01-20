@@ -69,10 +69,11 @@ class AuthService:
 
     @staticmethod
     async def authenticate_user(db: aiosqlite.Connection, username: str, password: str) -> Optional[Dict]:
-        """Authenticate user and return user data"""
+        """Authenticate user with username or email and return user data"""
+        # Check for user by username OR email
         cursor = await db.execute(
-            "SELECT * FROM users WHERE username = ? AND is_active = TRUE",
-            (username,)
+            "SELECT * FROM users WHERE (username = ? OR email = ?) AND is_active = TRUE",
+            (username, username)
         )
         user = await cursor.fetchone()
 
