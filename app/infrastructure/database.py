@@ -33,6 +33,8 @@ class Database:
                     logger.info("✅ Database already initialized, skipping full schema creation")
                     # ALWAYS run migrations to ensure schema is up to date
                     await self._run_migrations(db)
+                    # Enforce role permissions updates
+                    await self._create_default_roles(db)
                     return
                 except aiosqlite.OperationalError:
                     # Table doesn't exist, proceed with full initialization
@@ -456,15 +458,8 @@ class Database:
         logger.info("✅ Default permissions created")
     
     async def _create_default_roles(self, db: aiosqlite.Connection):
-        """Create default roles (Admin, Lab Manager, Viewer) with their permissions"""
-        cursor = await db.execute("SELECT COUNT(*) FROM roles")
-        count = (await cursor.fetchone())[0]
-        
-        if count > 0:
-            logger.info("Roles already exist, skipping role creation")
-            return
-        
-        # Define default roles with their permissions
+        """Create or update default roles (Admin, Lab User, Viewer) with their permissions"""
+        # Define default roles with their permissions based on strict matrix
         ENHANCED_ROLES = {
             'admin': {
                 'display_name': 'Admin',
@@ -482,15 +477,15 @@ class Database:
                 ]
             },
             'lab_manager': {
-                'display_name': 'Lab Manager',
-                'description': 'Manage lab operations, calibration, and data management',
+                'display_name': 'Lab User',  # Renamed from Lab Manager as requested
+                'description': 'Lab operations: Calibration, Measurements, Reporting. No settings access.',
                 'permissions': [
                     'view_live_data', 'view_historical_data', 'view_device_status',
                     'view_calibration_reports', 'view_audit_trail', 'view_sensor_details',
                     'view_alert_history', 'perform_calibration', 'add_sample_metadata',
                     'export_data', 'reconnect_sensor', 'acknowledge_alerts',
-                    'print_reports', 'create_manual_logs', 'delete_logs',
-                    'edit_sensor_settings', 'configure_alerts'
+                    'print_reports', 'create_manual_logs' 
+                    # STRICTLY EXCLUDED: edit_sensor_settings, configure_alerts, manage_users, assign_roles, configure_device, firmware_update
                 ]
             },
             'viewer': {
@@ -504,26 +499,45 @@ class Database:
             }
         }
         
+        logger.info("Checking and enforcing default role permissions...")
+        
         for role_name, role_data in ENHANCED_ROLES.items():
-            # Insert role
-            cursor = await db.execute("""
-                INSERT INTO roles (name, display_name, description, is_predefined, is_active)
-                VALUES (?, ?, ?, ?, ?)
-            """, (role_name, role_data['display_name'], role_data['description'], True, True))
+            # 1. Update or Insert Role
+            # Check if role exists
+            cursor = await db.execute("SELECT id FROM roles WHERE name = ?", (role_name,))
+            row = await cursor.fetchone()
             
-            role_id = cursor.lastrowid
+            if row:
+                role_id = row[0]
+                # Update display name and description if changed
+                await db.execute("""
+                    UPDATE roles 
+                    SET display_name = ?, description = ?
+                    WHERE id = ?
+                """, (role_data['display_name'], role_data['description'], role_id))
+                logger.info(f"🔄 Updated role definition for {role_data['display_name']}")
+            else:
+                # Insert new role
+                cursor = await db.execute("""
+                    INSERT INTO roles (name, display_name, description, is_predefined, is_active)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (role_name, role_data['display_name'], role_data['description'], True, True))
+                role_id = cursor.lastrowid
+                logger.info(f"✅ Created new role: {role_data['display_name']}")
             
-            # Insert permissions for this role
+            # 2. Enforce Permissions (Delete all and re-insert to match matrix strictly)
+            await db.execute("DELETE FROM role_permissions WHERE role_id = ?", (role_id,))
+            
             for permission_key in role_data['permissions']:
                 await db.execute("""
                     INSERT INTO role_permissions (role_id, permission_key, is_granted)
                     VALUES (?, ?, ?)
                 """, (role_id, permission_key, True))
             
-            logger.info(f"✅ Created role: {role_data['display_name']} with {len(role_data['permissions'])} permissions")
+            logger.info(f"🔐 Enforced {len(role_data['permissions'])} permissions for {role_data['display_name']}")
         
         await db.commit()
-        logger.info("✅ Default roles created successfully")
+        logger.info("✅ Default roles and permissions synchronized")
 
     async def _create_default_admin(self, db: aiosqlite.Connection):
         """Create default admin user if no users exist"""
