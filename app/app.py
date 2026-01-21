@@ -78,7 +78,7 @@ def create_app() -> FastAPI:
         else:
             print("⚠️ Thermal printer not found (logs will still save)")
 
-        bg = await start_background_task(store=store, service=service)
+        bg = await start_background_task(store=store, service=service, ws_manager=ws_manager)
         print("✅ Background task started (multi-sensor mode)")
 
         yield

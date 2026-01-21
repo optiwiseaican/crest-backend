@@ -1,10 +1,19 @@
 """
 Alert Service - Business logic for alert management with multi-sensor support
+
+Enhanced with:
+- Auto-resolution when sensor values return to normal
+- Alert summary statistics for dashboard
+- Unacknowledged alert tracking
+- Improved sensor-specific filtering
 """
 import aiosqlite
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class AlertService:
@@ -162,20 +171,57 @@ class AlertService:
 
         return settings
 
-    async def get_sensor_alert_settings(self, sensor_type: str) -> Optional[Dict[str, Any]]:
-        """Get alert settings for specific sensor"""
-        cursor = await self.db.execute(
-            "SELECT * FROM alert_settings WHERE sensor_type = ?",
-            (sensor_type,)
-        )
+    async def get_sensor_alert_settings(
+            self,
+            sensor_type: str,
+            sensor_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Get alert settings for specific sensor
+        
+        Args:
+            sensor_type: Type of sensor ('ph', 'temperature')
+            sensor_id: Optional specific sensor ID (e.g., 'PH-1', 'PH-2')
+        
+        Returns:
+            Dictionary with alert settings or None if not found
+        """
+        if sensor_id:
+            # Get settings for specific sensor
+            cursor = await self.db.execute(
+                "SELECT * FROM alert_settings WHERE sensor_type = ? AND sensor_id = ?",
+                (sensor_type, sensor_id)
+            )
+        else:
+            # Get general settings (sensor_id IS NULL)
+            cursor = await self.db.execute(
+                "SELECT * FROM alert_settings WHERE sensor_type = ? AND sensor_id IS NULL",
+                (sensor_type,)
+            )
+        
         row = await cursor.fetchone()
         return dict(row) if row else None
 
-    async def save_alert_settings(self, settings: dict, user_id: int) -> None:
-        """Save alert threshold settings"""
+    async def save_alert_settings(
+            self,
+            settings: dict,
+            user_id: int,
+            sensor_id: Optional[str] = None
+    ) -> None:
+        """
+        Save alert threshold settings
+        
+        Args:
+            settings: Dictionary with sensor_type as key and config as value
+            user_id: ID of user saving the settings
+            sensor_id: Optional sensor ID for per-sensor configuration
+        """
         for sensor_type, config in settings.items():
+            # Extract sensor_id from config if provided
+            config_sensor_id = config.get('sensor_id', sensor_id)
+            
             # Check if settings exist
-            existing = await self.get_sensor_alert_settings(sensor_type)
+            existing = await self.get_sensor_alert_settings(sensor_type, config_sensor_id)
 
             if existing:
                 # Update existing settings
@@ -186,32 +232,52 @@ class AlertService:
                         max_value = ?,
                         enabled = ?,
                         severity = ?,
+                        escalation_enabled = ?,
+                        escalation_time_minutes = ?,
+                        escalation_severity = ?,
+                        rate_limit_minutes = ?,
+                        auto_acknowledge_minutes = ?,
                         updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime'),
                         updated_by = ?
-                    WHERE sensor_type = ?
+                    WHERE sensor_type = ? AND (sensor_id = ? OR (sensor_id IS NULL AND ? IS NULL))
                 """, (
                     config['mode'],
                     config['min_value'],
                     config['max_value'],
                     config['enabled'],
                     config['severity'],
+                    config.get('escalation_enabled', False),
+                    config.get('escalation_time_minutes', 30),
+                    config.get('escalation_severity', 'Critical'),
+                    config.get('rate_limit_minutes', 5),
+                    config.get('auto_acknowledge_minutes', 0),
                     user_id,
-                    sensor_type
+                    sensor_type,
+                    config_sensor_id,
+                    config_sensor_id
                 ))
             else:
                 # Insert new settings
                 await self.db.execute("""
                     INSERT INTO alert_settings (
-                        sensor_type, mode, min_value, max_value,
-                        enabled, severity, created_by
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        sensor_type, sensor_id, mode, min_value, max_value,
+                        enabled, severity, escalation_enabled,
+                        escalation_time_minutes, escalation_severity,
+                        rate_limit_minutes, auto_acknowledge_minutes, created_by
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     sensor_type,
+                    config_sensor_id,
                     config['mode'],
                     config['min_value'],
                     config['max_value'],
                     config['enabled'],
                     config['severity'],
+                    config.get('escalation_enabled', False),
+                    config.get('escalation_time_minutes', 30),
+                    config.get('escalation_severity', 'Critical'),
+                    config.get('rate_limit_minutes', 5),
+                    config.get('auto_acknowledge_minutes', 0),
                     user_id
                 ))
 
@@ -304,7 +370,7 @@ class AlertService:
             sensor_id: Optional[str] = None  # NEW: Associate alert with sensor
     ) -> None:
         """Check if current value exceeds thresholds and create alerts"""
-        settings = await self.get_sensor_alert_settings(sensor_type)
+        settings = await self.get_sensor_alert_settings(sensor_type, sensor_id)
 
         if not settings or not settings['enabled']:
             return
@@ -417,3 +483,194 @@ class AlertService:
             return f"Current: {current_value:.2f} {unit}  Threshold: {threshold_value:.2f} {unit}"
         else:
             return f"Current: {current_value:.2f} {unit}"
+
+    async def auto_resolve_alerts(
+            self,
+            sensor_type: str,
+            current_value: float,
+            sensor_id: Optional[str] = None
+    ) -> List[int]:
+        """
+        Auto-resolve active alerts when sensor values return to normal range
+        
+        Returns:
+            List of resolved alert IDs
+        """
+        settings = await self.get_sensor_alert_settings(sensor_type)
+        
+        if not settings or not settings['enabled']:
+            return []
+        
+        mode = settings['mode']
+        min_val = settings['min_value']
+        max_val = settings['max_value']
+        
+        # Check if current value is within normal range
+        is_normal = True
+        if mode == 'Min Only':
+            is_normal = current_value >= min_val
+        elif mode == 'Max Only':
+            is_normal = current_value <= max_val
+        elif mode == 'Both':
+            is_normal = min_val <= current_value <= max_val
+        
+        if not is_normal:
+            return []  # Value still out of range, don't resolve
+        
+        # Find active alerts for this sensor that should be auto-resolved
+        if sensor_id:
+            cursor = await self.db.execute("""
+                SELECT id FROM alerts
+                WHERE sensor_type = ?
+                AND is_active = ?
+                AND sensor_id = ?
+                AND alert_type IN ('above_maximum', 'below_minimum')
+            """, (sensor_type, True, sensor_id))
+        else:
+            cursor = await self.db.execute("""
+                SELECT id FROM alerts
+                WHERE sensor_type = ?
+                AND is_active = ?
+                AND alert_type IN ('above_maximum', 'below_minimum')
+            """, (sensor_type, True))
+        
+        alert_ids = [row[0] for row in await cursor.fetchall()]
+        
+        # Auto-resolve these alerts
+        resolved_ids = []
+        for alert_id in alert_ids:
+            await self.db.execute("""
+                UPDATE alerts
+                SET is_active = ?,
+                    resolved_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime'),
+                    acknowledged = ?
+                WHERE id = ?
+            """, (False, True, alert_id))
+            resolved_ids.append(alert_id)
+        
+        if resolved_ids:
+            await self.db.commit()
+            logger.info(f"Auto-resolved {len(resolved_ids)} alerts for {sensor_type} (sensor_id={sensor_id})")
+        
+        return resolved_ids
+
+    async def get_alert_summary(self) -> Dict[str, Any]:
+        """
+        Get alert summary for dashboard widget
+        
+        Returns:
+            Dictionary with alert counts and statistics
+        """
+        # Total active alerts
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM alerts WHERE is_active = ?",
+            (True,)
+        )
+        total_active = (await cursor.fetchone())[0]
+        
+        # Critical alerts
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM alerts WHERE is_active = ? AND severity = ?",
+            (True, 'critical')
+        )
+        critical_count = (await cursor.fetchone())[0]
+        
+        # Warning alerts
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM alerts WHERE is_active = ? AND severity = ?",
+            (True, 'warning')
+        )
+        warning_count = (await cursor.fetchone())[0]
+        
+        # Info alerts
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM alerts WHERE is_active = ? AND severity = ?",
+            (True, 'info')
+        )
+        info_count = (await cursor.fetchone())[0]
+        
+        # Unacknowledged alerts
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM alerts WHERE is_active = ? AND acknowledged = ?",
+            (True, False)
+        )
+        unacknowledged_count = (await cursor.fetchone())[0]
+        
+        # Alerts by sensor
+        cursor = await self.db.execute("""
+            SELECT sensor_id, COUNT(*) as count
+            FROM alerts
+            WHERE is_active = ? AND sensor_id IS NOT NULL
+            GROUP BY sensor_id
+        """, (True,))
+        by_sensor = {row[0]: row[1] for row in await cursor.fetchall()}
+        
+        # Alerts in last 24 hours
+        yesterday = datetime.now() - timedelta(days=1)
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM alerts WHERE created_at >= ?",
+            (yesterday.strftime('%Y-%m-%d %H:%M:%S'),)
+        )
+        last_24h = (await cursor.fetchone())[0]
+        
+        return {
+            "total_active": total_active,
+            "critical": critical_count,
+            "warning": warning_count,
+            "info": info_count,
+            "unacknowledged": unacknowledged_count,
+            "by_sensor": by_sensor,
+            "last_24_hours": last_24h
+        }
+
+    async def get_unacknowledged_alerts(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """
+        Get all unacknowledged active alerts
+        
+        Returns:
+            List of unacknowledged alert dictionaries
+        """
+        cursor = await self.db.execute("""
+            SELECT * FROM alerts
+            WHERE is_active = ? AND acknowledged = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+        """, (True, False, limit))
+        
+        rows = await cursor.fetchall()
+        
+        alerts = []
+        for row in rows:
+            alert = dict(row)
+            if alert.get('metadata'):
+                try:
+                    alert['metadata'] = json.loads(alert['metadata'])
+                except:
+                    alert['metadata'] = {}
+            alerts.append(alert)
+        
+        return alerts
+
+    async def bulk_acknowledge_alerts(self, alert_ids: List[int], user_id: int) -> int:
+        """
+        Acknowledge multiple alerts at once
+        
+        Returns:
+            Number of alerts acknowledged
+        """
+        if not alert_ids:
+            return 0
+        
+        placeholders = ','.join(['?'] * len(alert_ids))
+        query = f"""
+            UPDATE alerts
+            SET acknowledged = ?,
+                acknowledged_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now', 'localtime'),
+                acknowledged_by = ?
+            WHERE id IN ({placeholders})
+        """
+        
+        cursor = await self.db.execute(query, [True, user_id] + alert_ids)
+        await self.db.commit()
+        
+        return cursor.rowcount

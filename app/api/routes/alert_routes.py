@@ -23,6 +23,10 @@ class AlertSettingsRequest(BaseModel):
     settings: dict  # {"ph": AlertThresholdSettingModel, "temperature": AlertThresholdSettingModel}
 
 
+class BulkAcknowledgeRequest(BaseModel):
+    alert_ids: list  # List of alert IDs to acknowledge
+
+
 def get_router(get_current_user_dependency: Callable) -> APIRouter:
     router = APIRouter(prefix="/api/alerts")
 
@@ -43,6 +47,8 @@ def get_router(get_current_user_dependency: Callable) -> APIRouter:
         )
         return {"alerts": alerts}
 
+    # Static routes MUST come before parameterized routes like /{alert_id}
+    
     @router.get("/active-count")
     async def get_active_alert_count(
         db: aiosqlite.Connection = Depends(get_db),
@@ -52,6 +58,113 @@ def get_router(get_current_user_dependency: Callable) -> APIRouter:
         service = AlertService(db)
         count = await service.get_active_alert_count()
         return {"active_count": count}
+
+    @router.get("/unacknowledged")
+    async def get_unacknowledged_alerts(
+        limit: int = 50,
+        db: aiosqlite.Connection = Depends(get_db),
+        current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Get all unacknowledged active alerts"""
+        service = AlertService(db)
+        alerts = await service.get_unacknowledged_alerts(limit=limit)
+        return {"alerts": alerts}
+
+    @router.get("/summary")
+    async def get_alert_summary(
+        db: aiosqlite.Connection = Depends(get_db),
+        current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Get alert summary for dashboard widget"""
+        service = AlertService(db)
+        summary = await service.get_alert_summary()
+        return {"summary": summary}
+
+    @router.get("/history")
+    async def get_alert_history(
+        days: int = 7,
+        db: aiosqlite.Connection = Depends(get_db),
+        current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Get alert history for the past N days"""
+        service = AlertService(db)
+        history = await service.get_alert_history(days)
+        return {"history": history}
+
+    @router.get("/stats/summary")
+    async def get_alert_statistics(
+        db: aiosqlite.Connection = Depends(get_db),
+        current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Get alert statistics"""
+        service = AlertService(db)
+        stats = await service.get_alert_statistics()
+        return {"statistics": stats}
+
+    # Alert Settings Endpoints (static routes)
+
+    @router.get("/settings")
+    async def get_alert_settings(
+        db: aiosqlite.Connection = Depends(get_db),
+        current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Get alert threshold settings"""
+        service = AlertService(db)
+        settings = await service.get_alert_settings()
+        return {"settings": settings}
+
+    @router.post("/settings")
+    async def save_alert_settings(
+        request: AlertSettingsRequest,
+        db: aiosqlite.Connection = Depends(get_db),
+        current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Save alert threshold settings"""
+        service = AlertService(db)
+        await service.save_alert_settings(request.settings, current_user["id"])
+        return {"message": "Alert settings saved successfully"}
+
+    @router.get("/settings/{sensor_type}")
+    async def get_sensor_alert_settings(
+        sensor_type: str,
+        sensor_id: Optional[str] = None,
+        db: aiosqlite.Connection = Depends(get_db),
+        current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Get alert settings for specific sensor"""
+        service = AlertService(db)
+        settings = await service.get_sensor_alert_settings(sensor_type, sensor_id)
+        if not settings:
+            raise HTTPException(status_code=404, detail="Settings not found for this sensor")
+        return {"settings": settings}
+
+    @router.put("/settings/{sensor_type}")
+    async def update_sensor_alert_settings(
+        sensor_type: str,
+        request: AlertThresholdSettingModel,
+        sensor_id: Optional[str] = None,
+        db: aiosqlite.Connection = Depends(get_db),
+        current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Update alert settings for specific sensor type"""
+        service = AlertService(db)
+        settings_dict = {sensor_type: {**request.dict(), 'sensor_id': sensor_id}}
+        await service.save_alert_settings(settings_dict, current_user["id"])
+        sensor_desc = f"{sensor_type} ({sensor_id})" if sensor_id else sensor_type
+        return {"message": f"Alert settings for {sensor_desc} updated successfully"}
+
+    @router.post("/bulk-acknowledge")
+    async def bulk_acknowledge_alerts(
+        request: BulkAcknowledgeRequest,
+        db: aiosqlite.Connection = Depends(get_db),
+        current_user: dict = Depends(get_current_user_dependency)
+    ):
+        """Acknowledge multiple alerts at once"""
+        service = AlertService(db)
+        count = await service.bulk_acknowledge_alerts(request.alert_ids, current_user["id"])
+        return {"message": f"{count} alerts acknowledged successfully", "count": count}
+
+    # Parameterized routes MUST come after all static routes
 
     @router.get("/{alert_id}")
     async def get_alert(
@@ -108,64 +221,5 @@ def get_router(get_current_user_dependency: Callable) -> APIRouter:
         if not success:
             raise HTTPException(status_code=404, detail="Alert not found")
         return {"message": "Alert deleted successfully"}
-
-    # Alert Settings Endpoints
-
-    @router.get("-settings")
-    async def get_alert_settings(
-        db: aiosqlite.Connection = Depends(get_db),
-        current_user: dict = Depends(get_current_user_dependency)
-    ):
-        """Get alert threshold settings"""
-        service = AlertService(db)
-        settings = await service.get_alert_settings()
-        return {"settings": settings}
-
-    @router.post("-settings")
-    async def save_alert_settings(
-        request: AlertSettingsRequest,
-        db: aiosqlite.Connection = Depends(get_db),
-        current_user: dict = Depends(get_current_user_dependency)
-    ):
-        """Save alert threshold settings"""
-        service = AlertService(db)
-        await service.save_alert_settings(request.settings, current_user["id"])
-        return {"message": "Alert settings saved successfully"}
-
-    @router.get("-settings/{sensor_type}")
-    async def get_sensor_alert_settings(
-        sensor_type: str,
-        db: aiosqlite.Connection = Depends(get_db),
-        current_user: dict = Depends(get_current_user_dependency)
-    ):
-        """Get alert settings for specific sensor"""
-        service = AlertService(db)
-        settings = await service.get_sensor_alert_settings(sensor_type)
-        if not settings:
-            raise HTTPException(status_code=404, detail="Settings not found for this sensor")
-        return {"settings": settings}
-
-    # Alert history
-    @router.get("/history")
-    async def get_alert_history(
-        days: int = 7,
-        db: aiosqlite.Connection = Depends(get_db),
-        current_user: dict = Depends(get_current_user_dependency)
-    ):
-        """Get alert history for the past N days"""
-        service = AlertService(db)
-        history = await service.get_alert_history(days)
-        return {"history": history}
-
-    # Statistics
-    @router.get("/stats/summary")
-    async def get_alert_statistics(
-        db: aiosqlite.Connection = Depends(get_db),
-        current_user: dict = Depends(get_current_user_dependency)
-    ):
-        """Get alert statistics"""
-        service = AlertService(db)
-        stats = await service.get_alert_statistics()
-        return {"statistics": stats}
 
     return router

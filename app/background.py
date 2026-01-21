@@ -7,6 +7,7 @@ from .domain.adc import read_adc_counts, counts_to_volt
 from .services.alert_service import AlertService
 from .infrastructure.database import db_instance
 from .domain.real_adc import get_real_adc, REAL_ADC_AVAILABLE
+from .infrastructure.ws_manager import WSManager
 
 logger = logging.getLogger(__name__)
 
@@ -23,39 +24,72 @@ _sensor_connection_state = {
     "last_good_reading": None,
 }
 
+# State tracking for logging (only log when state changes)
+_last_logged_states = {
+    "temperature_error": None,  # Track last temperature error state
+    "adc_availability": {},     # Track ADC availability per sensor
+    "sensor_errors": {},        # Track sensor-specific errors
+}
+
 
 def _read_temperature() -> float:
-    """Read temperature from MAX31865 RTD sensor (fallback to A3 LM35)"""
+    """Read temperature from MAX31865 RTD sensor (fallback to A3 LM35). Returns None on failure."""
+    global _last_logged_states
+    
+    # 1. Try MAX31865
     try:
-        # ✅ TRY MAX31865 FIRST (PT100 RTD)
         from .domain.max31865_reader import get_max31865
-
         max31865 = get_max31865(rtd_type="PT100", wires=2)
+        
         if max31865.is_available():
             temp_c = max31865.read_temperature()
-            if temp_c is not None and 0 < temp_c < 100:  # Sanity check
-                logger.info(f"✅ MAX31865 temperature: {temp_c:.3f}°C")
+            if temp_c is not None and 0 < temp_c < 100:
+                # Success - clear error if any
+                if _last_logged_states.get("max31865_error"):
+                    logger.info(f"✅ MAX31865 temperature restored: {temp_c:.3f}°C")
+                    _last_logged_states["max31865_error"] = None
                 return temp_c
             else:
-                logger.warning(f"⚠️ MAX31865 returned invalid temp: {temp_c}")
+                error = f"MAX31865 returned invalid temp: {temp_c}"
+                if _last_logged_states.get("max31865_error") != error:
+                    logger.warning(f"⚠️ {error}")
+                    _last_logged_states["max31865_error"] = error
         else:
-            logger.warning("⚠️ MAX31865 not available, trying LM35...")
+            error = "MAX31865 not available"
+            if _last_logged_states.get("max31865_error") != error:
+                logger.warning(f"⚠️ {error}, trying LM35...")
+                _last_logged_states["max31865_error"] = error
 
     except Exception as e:
-        logger.error(f"❌ Error reading MAX31865: {e}")
+        error = f"Error reading MAX31865: {e}"
+        if _last_logged_states.get("max31865_error") != error:
+            logger.error(f"❌ {error}")
+            _last_logged_states["max31865_error"] = error
 
-    # FALLBACK TO A3 LM35 SENSOR
+    # 2. Fallback to LM35
     try:
         adc = get_real_adc()
         if adc.is_available():
             temp_c = adc.read_temperature_celsius()
             if temp_c is not None:
-                logger.info(f"🔄 LM35 temperature: {temp_c:.1f}°C")
+                if _last_logged_states.get("lm35_error"):
+                    logger.info(f"🔄 LM35 temperature restored: {temp_c:.1f}°C")
+                    _last_logged_states["lm35_error"] = None
                 return temp_c
     except Exception as e:
-        logger.error(f"Error reading LM35: {e}")
+        error = f"Error reading LM35: {e}"
+        if _last_logged_states.get("lm35_error") != error:
+            logger.error(error)
+            _last_logged_states["lm35_error"] = error
 
-    raise RuntimeError("Failed to read any temperature sensor")
+    # 3. Total Failure
+    error = "Failed to read any temperature sensor"
+    if _last_logged_states.get("temperature_final_error") != error:
+        logger.error(f"Temperature read failed: {error}")
+        _last_logged_states["temperature_final_error"] = error
+    
+    return None
+
 
 
 def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
@@ -115,7 +149,7 @@ def _check_sensor_connected(voltage_mv: float, voltage_samples: list) -> bool:
         return _sensor_connection_state["is_connected"]
 
 
-async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Connection):
+async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Connection, ws_manager: WSManager):
     """Main background loop - reads all sensors and updates store"""
     while True:
         try:
@@ -124,9 +158,12 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
             # Read global temperature once
             try:
                 temperature = _read_temperature()
+                if temperature is None:
+                    temperature = 25.0  # Default fallback if all sensors failed
             except Exception as e:
-                logger.error(f"Temperature read failed: {e}")
-                temperature = 25.0  # Default fallback
+                # _read_temperature handles its own logging, but catch unexpected errors
+                logger.error(f"Unexpected error reading temperature: {e}")
+                temperature = 25.0
 
             # Get all active sensors from database (should always be 4)
             cursor = await db.execute("""
@@ -157,6 +194,7 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
                         seen_sensors.add(sensor_id)
 
             # Read each sensor
+            global _last_logged_states
             for sensor_row in registered_sensors:
                 sensor_id = sensor_row[0]
                 hardware_port = sensor_row[1]
@@ -170,7 +208,11 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
                     # Read voltage from specific ADC and channel
                     adc = get_real_adc()
                     if not adc.is_available():
-                        logger.error(f"ADC not available for sensor {sensor_id}")
+                        # Only log if state changed from available to unavailable
+                        if _last_logged_states["adc_availability"].get(sensor_id) != False:
+                            logger.error(f"ADC not available for sensor {sensor_id}")
+                            _last_logged_states["adc_availability"][sensor_id] = False
+                        
                         await store.update_sensor_data(sensor_id, {
                             "pH": "0.00",
                             "voltage_mv": 0.0,
@@ -180,6 +222,11 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
                             "data_source": "adc_error"
                         })
                         continue
+                    
+                    # Log if ADC became available again
+                    if _last_logged_states["adc_availability"].get(sensor_id) == False:
+                        logger.info(f"✅ ADC restored for sensor {sensor_id}")
+                        _last_logged_states["adc_availability"][sensor_id] = True
 
                     # Read voltage samples from specific channel
                     ain_samples = read_adc_counts(state, adc_channel, 10)
@@ -249,6 +296,11 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
                         # Normal operation with calibration
                         ph_value = service.engine.voltage_to_ph(voltage_mv, phCalCoeff)
                         ph_display = f"{ph_value:.2f}"
+                        
+                        # Clear error state if sensor recovered
+                        if _last_logged_states["sensor_errors"].get(sensor_id) is not None:
+                            logger.info(f"✅ Sensor {sensor_id} recovered and reading normally")
+                            _last_logged_states["sensor_errors"][sensor_id] = None
 
                         await store.update_sensor_data(sensor_id, {
                             "pH": ph_display,
@@ -265,12 +317,28 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
                         # Check alerts for calibrated sensor
                         try:
                             alert_service = AlertService(db)
-                            await alert_service.check_thresholds('ph', ph_value, temperature)
+                            await alert_service.check_thresholds('ph', ph_value, temperature, sensor_id=sensor_id)
+                            
+                            # Auto-resolve alerts if pH returned to normal
+                            resolved_ids = await alert_service.auto_resolve_alerts('ph', ph_value, sensor_id=sensor_id)
+                            
+                            # Broadcast alert resolution events
+                            if resolved_ids:
+                                for alert_id in resolved_ids:
+                                    alert_data = await alert_service.get_alert_by_id(alert_id)
+                                    if alert_data:
+                                        await ws_manager.broadcast_alert(alert_data, "alert_resolved")
+                                        logger.info(f"Broadcasted alert_resolved for alert {alert_id}")
                         except Exception as e:
                             logger.error(f"Error checking alerts for sensor {sensor_id}: {e}")
 
                     else:
                         # Not calibrated
+                        # Clear error state if sensor recovered
+                        if _last_logged_states["sensor_errors"].get(sensor_id) is not None:
+                            logger.info(f"✅ Sensor {sensor_id} recovered (not calibrated)")
+                            _last_logged_states["sensor_errors"][sensor_id] = None
+                        
                         await store.update_sensor_data(sensor_id, {
                             "pH": "NOT_CAL",
                             "voltage_mv": round(voltage_mv, 2),
@@ -284,7 +352,12 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
                         })
 
                 except Exception as e:
-                    logger.error(f"Error reading sensor {sensor_id}: {e}")
+                    error_msg = f"Error reading sensor {sensor_id}: {e}"
+                    # Only log if this is a new error or different error
+                    if _last_logged_states["sensor_errors"].get(sensor_id) != error_msg:
+                        logger.error(error_msg)
+                        _last_logged_states["sensor_errors"][sensor_id] = error_msg
+                    
                     await store.update_sensor_data(sensor_id, {
                         "pH": "0.00",
                         "voltage_mv": 0.0,
@@ -298,6 +371,17 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
             try:
                 alert_service = AlertService(db)
                 await alert_service.check_thresholds('temperature', temperature, temperature)
+                
+                # Auto-resolve temperature alerts if returned to normal
+                resolved_ids = await alert_service.auto_resolve_alerts('temperature', temperature)
+                
+                # Broadcast alert resolution events
+                if resolved_ids:
+                    for alert_id in resolved_ids:
+                        alert_data = await alert_service.get_alert_by_id(alert_id)
+                        if alert_data:
+                            await ws_manager.broadcast_alert(alert_data, "alert_resolved")
+                            logger.info(f"Broadcasted alert_resolved for temperature alert {alert_id}")
             except Exception as e:
                 logger.error(f"Error checking temperature alerts: {e}")
 
@@ -307,8 +391,8 @@ async def _tick(store: JsonStore, service: CalibrationService, db: aiosqlite.Con
         await asyncio.sleep(settings.TICK_INTERVAL_SEC)
 
 
-async def start_background_task(store: JsonStore, service: CalibrationService) -> _BgHandle:
-    """Start background task with persistent database connection"""
+async def start_background_task(store: JsonStore, service: CalibrationService, ws_manager: WSManager) -> _BgHandle:
+    """Start background task with persistent database connection and WebSocket manager"""
     # Get persistent database connection for background task
     db = await db_instance.get_connection()
     
@@ -317,7 +401,7 @@ async def start_background_task(store: JsonStore, service: CalibrationService) -
     
     async def _tick_with_cleanup():
         try:
-            await _tick(store, service, db)
+            await _tick(store, service, db, ws_manager)
         finally:
             # Return connection to pool when task stops
             await db_instance.return_connection(db)
