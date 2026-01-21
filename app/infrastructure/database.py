@@ -31,6 +31,8 @@ class Database:
                 try:
                     await db.execute("SELECT 1 FROM users LIMIT 1")
                     logger.info("✅ Database already initialized, skipping full schema creation")
+                    # ALWAYS run migrations to ensure schema is up to date
+                    await self._run_migrations(db)
                     return
                 except aiosqlite.OperationalError:
                     # Table doesn't exist, proceed with full initialization
@@ -320,7 +322,8 @@ class Database:
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS alert_settings (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    sensor_type TEXT UNIQUE NOT NULL,
+                    sensor_type TEXT NOT NULL,
+                    sensor_id TEXT,
                     mode TEXT NOT NULL CHECK (mode IN ('Min Only', 'Max Only', 'Both')),
                     min_value REAL NOT NULL,
                     max_value REAL NOT NULL,
@@ -389,6 +392,9 @@ class Database:
             await self._create_default_permissions(db)
             await self._create_default_admin(db)
             # NOTE: _seed_devices removed - sensors are created by background task
+            
+            # Ensure schema is complete (run migrations even for new DBs to be safe)
+            await self._run_migrations(db)
 
     async def _seed_default_alert_settings(self, db: aiosqlite.Connection):
         """Seed default alert threshold settings"""
@@ -608,7 +614,44 @@ class Database:
         self._pool_initialized = False
         logger.info("Database connection pool closed")
 
-
+    async def _run_migrations(self, db: aiosqlite.Connection):
+        """Run schema migrations to ensure new columns exist in old databases"""
+        try:
+            logger.info("Checking for schema updates...")
+            
+            # 1. Sensors table updates
+            updates = [
+                ("sensors", "device_id", "TEXT DEFAULT 'EPT2006'"),
+                ("sensors", "buffer_values_3pt", "TEXT"),
+                ("sensors", "buffer_values_5pt", "TEXT"),
+                ("sensors", "batch_number", "TEXT"),
+                ("sensors", "capture_timer", "INTEGER DEFAULT 30"),
+                
+                # 2. Alerts table updates (Critical fix)
+                ("alerts", "sensor_id", "TEXT"),
+                
+                # 3. Calibrations table updates
+                ("calibrations", "sensor_id", "TEXT"),
+                ("calibrations", "slope_total", "REAL"),
+                
+                # 4. Logs table updates
+                ("temporary_logs", "sensor_id", "TEXT"),
+                ("all_logs", "sensor_id", "TEXT"),
+                
+                # 5. Alert Settings updates
+                ("alert_settings", "sensor_id", "TEXT"),
+            ]
+            
+            for table, col, definition in updates:
+                try:
+                    await db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+                    logger.info(f"✅ Applied migration: Added {col} to {table}")
+                except aiosqlite.OperationalError:
+                    pass  # Column likely exists
+            
+            await db.commit()
+        except Exception as e:
+            logger.error(f"Error running migrations: {e}")
 # Global database instance
 db_instance = Database()
 
