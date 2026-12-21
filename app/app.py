@@ -1,189 +1,171 @@
-from contextlib import asynccontextmanager
-from fastapi import FastAPI, Header, Depends, HTTPException, status
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
+
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from typing import Optional
-import aiosqlite
-from pathlib import Path
 
-from .config import settings
-from .logging_config import configure_logging
-from .infrastructure.json_store import JsonStore
-from .infrastructure.database import db_instance, get_db
-from .infrastructure.ws_manager import WSManager
-from .services.calibration_service import CalibrationService
-from .services.auth_service import AuthService
-from .domain.calibration_engine import CalibrationEngine
+from .api.routes import (
+    alert_routes,
+    audit_routes,
+    auth_routes,
+    calibration as calibration_router,
+    calibration_history_routes_db,
+    device_routes,
+    file_routes,
+    log_routes,
+    role_routes,
+    sensor_routes,
+    probe_routes,
+    signature_routes,
+    system_routes,
+    status as status_router,
+    ws as ws_router,
+)
 from .background import start_background_task, stop_background_task
-
-# Import routers
-from .api.routes import status as status_router, alert_routes
-from .api.routes import calibration as calibration_router
-from .api.routes import ws as ws_router
-from .api.routes import auth_routes
-from .api.routes import audit_routes
-from .api.routes import calibration_history_routes_db
-from .api.routes import log_routes
-from .api.routes import device_routes
-from .api.routes import sensor_routes  # NEW: Multi-sensor routes
-from .api.routes import role_routes  # NEW: Role management routes
+from .config import settings
+from .deps import get_current_user
+from .domain.calibration_engine import CalibrationEngine
 from .hardware.thermal_printer import get_printer
+from .infrastructure.database import db_instance, resolve_path
+from .infrastructure.json_store import JsonStore
+from .infrastructure.ws_manager import WSManager
+from .logging_config import configure_logging
+from .services import signable_records  # noqa: F401  (registers what can be signed)
+from .services import health_service
+from .services.audit_service import AuditService
+from .services.calibration_service import CalibrationService
+
+logger = logging.getLogger(__name__)
+
+API_VERSION = "3.1.0"
+SESSION_PURGE_INTERVAL_SEC = 3600
 
 
-async def get_current_user(
-        authorization: Optional[str] = Header(None),
-        db: aiosqlite.Connection = Depends(get_db)
-):
-    """Dependency to get current authenticated user"""
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated"
-        )
+async def _purge_sessions_forever():
+    while True:
+        await asyncio.sleep(SESSION_PURGE_INTERVAL_SEC)
+        try:
+            await db_instance.purge_expired_sessions()
+        except Exception:
+            logger.exception("Could not purge expired sessions")
 
-    token = authorization.replace("Bearer ", "")
-    user = await AuthService.get_current_user(db, token)
 
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token"
-        )
-
-    return user
+async def _record_startup() -> None:
+    """Check the audit trail's hash chain and record that the system started."""
+    db = await db_instance.get_connection()
+    try:
+        check = await AuditService.verify_integrity(db)
+        if check.valid:
+            logger.info("Audit trail verified: %d records", check.verified_records)
+        else:
+            logger.critical(
+                "AUDIT TRAIL INTEGRITY FAILURE at record %s: %s",
+                check.failed_record_id, check.reason)
+            await AuditService.log_action(
+                db=db, action="audit_integrity_failed", entity_type="audit", module="AUDIT_TRAIL",
+                entity_id=str(check.failed_record_id), error_message=check.reason,
+                new_value=f"verified_records={check.verified_records}; trigger=startup",
+                status="failed", best_effort=True)
+        await AuditService.log_action(
+            db=db, action="system_startup", entity_type="system",
+            new_value=f"version={API_VERSION}; audit_records={check.verified_records}; "
+                      f"audit_integrity={'OK' if check.valid else 'FAILED'}",
+            best_effort=True)
+    finally:
+        await db_instance.return_connection(db)
 
 
 def create_app() -> FastAPI:
     configure_logging()
 
-    store_path = Path(settings.DATA_STORE_PATH).resolve()
-    store = JsonStore(store_path)
-
+    store = JsonStore(resolve_path(settings.DATA_STORE_PATH))
     ws_manager = WSManager()
-
-    engine = CalibrationEngine()
-    service = CalibrationService(store=store, engine=engine)
+    service = CalibrationService(store=store, engine=CalibrationEngine())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        """Application lifespan - startup and shutdown"""
-        print("🚀 Starting CREST Backend API...")
-
+        logger.info("Starting CREST backend %s", API_VERSION)
         await db_instance.init_database()
+        await _record_startup()
 
-        # ✅ Initialize thermal printer
         printer = get_printer()
         if printer.is_available():
-            print("✅ Thermal printer initialized")
-            # printer.print_test_receipt()
+            logger.info("Thermal printer ready")
         else:
-            print("⚠️ Thermal printer not found (logs will still save)")
+            logger.warning("Thermal printer not found (logs are still saved)")
 
-        bg = await start_background_task(store=store, service=service, ws_manager=ws_manager)
-        print("✅ Background task started (multi-sensor mode)")
+        background = await start_background_task(store=store, service=service, ws_manager=ws_manager)
+        purge_task = asyncio.create_task(_purge_sessions_forever())
+        housekeeping = [
+            asyncio.create_task(system_routes.scheduled_backups_forever()),
+            asyncio.create_task(health_service.monitor_forever(
+                db_instance.get_connection, db_instance.return_connection, store)),
+        ]
+        logger.info("Sensor loop started for %s", ", ".join(settings.SENSOR_IDS))
 
-        yield
+        try:
+            yield
+        finally:
+            logger.info("Shutting down CREST backend")
+            for task in (purge_task, *housekeeping):
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            await stop_background_task(background)
+            with suppress(Exception):
+                printer.close()
+            await db_instance.close_pool()
 
-        print("🛑 Shutting down CREST Backend API...")
-        await stop_background_task(bg)
-        printer.close()
-        print("✅ Background task stopped")
-
+    docs = settings.ENABLE_DOCS
     app = FastAPI(
-        title="CREST pH Backend – Multi-Sensor Calibration System",
-        description="Backend API for CREST pH sensor with multi-sensor support, authentication and audit trail",
-        version="3.0.0",  # Version bump for multi-sensor
-        lifespan=lifespan
+        title="CREST pH Backend",
+        description="Multi-sensor pH monitoring, calibration, logging, alerts and audit trail",
+        version=API_VERSION,
+        lifespan=lifespan,
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+        openapi_url="/openapi.json" if docs else None,
     )
+    app.state.store = store
+    app.state.ws_manager = ws_manager
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    # The desktop UI is not a browser and needs no CORS. Browser origins must be listed
+    # explicitly in CORS_ORIGINS; "*" is never combined with credentials.
+    origins = [origin for origin in settings.CORS_ORIGINS if origin and origin != "*"]
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+    if "*" in settings.CORS_ORIGINS:
+        logger.warning("CORS_ORIGINS contains '*', which is ignored. List the allowed origins instead.")
 
-    # Register routers
-    app.include_router(auth_routes.get_router(), tags=["authentication"])
+    # NOTE: the status router must stay ahead of the sensor router so that
+    # /api/sensors/status is not captured by /api/sensors/{sensor_id}.
+    app.include_router(auth_routes.get_router())
     app.include_router(status_router.get_router(store), tags=["status"])
-
+    app.include_router(device_routes.get_router(store, get_current_user_dependency=get_current_user))
+    app.include_router(sensor_routes.get_router(get_current_user_dependency=get_current_user))
     app.include_router(
-        device_routes.get_router(store, get_current_user_dependency=get_current_user),
-        tags=["devices"]
-    )
-
-    # NEW: Multi-sensor routes
+        calibration_router.get_router(service, get_current_user_dependency=get_current_user))
+    app.include_router(ws_router.get_router(store, ws_manager), tags=["websocket"])
+    app.include_router(audit_routes.get_router(), prefix="/api")
     app.include_router(
-        sensor_routes.get_router(get_current_user_dependency=get_current_user),
-        tags=["sensors"]
-    )
-
-    app.include_router(
-        calibration_router.get_router(service, get_current_user_dependency=get_current_user),
-        tags=["calibration"]
-    )
-
-    app.include_router(ws_router.get_router(store), tags=["websocket"])
-
-    app.include_router(
-        audit_routes.get_router(get_current_user_dependency=get_current_user),
-        prefix="/api",
-        tags=["audit"]
-    )
-
-    app.include_router(
-        calibration_history_routes_db.get_router(get_current_user_dependency=get_current_user),
-        tags=["calibration_history"]
-    )
-
-    app.include_router(
-        log_routes.get_router(get_current_user),
-        tags=["logs"]
-    )
-
-    app.include_router(
-        alert_routes.get_router(get_current_user_dependency=get_current_user),
-        tags=["alerts"]
-    )
-
-    # NEW: Role management routes
-    app.include_router(
-        role_routes.router,
-        tags=["roles"]
-    )
+        calibration_history_routes_db.get_router(get_current_user_dependency=get_current_user))
+    app.include_router(log_routes.get_router(get_current_user))
+    app.include_router(alert_routes.get_router(get_current_user_dependency=get_current_user))
+    app.include_router(role_routes.router)
+    app.include_router(signature_routes.get_router())
+    app.include_router(probe_routes.get_router())
+    app.include_router(file_routes.get_router())
+    app.include_router(system_routes.get_router())
 
     @app.get("/")
     async def root():
-        return {
-            "message": "CREST Backend API v3.0 - Multi-Sensor Edition",
-            "features": [
-                "Multi-Sensor pH Monitoring (3-5 sensors)",
-                "Auto-Detection & Sensor Registry",
-                "Per-Sensor Calibration",
-                "Separate Data Logs per Sensor",
-                "User Authentication (Super Admin, Admin, Operator)",
-                "Audit Trail",
-                "Calibration History",
-                "WebSocket Real-time Data",
-                "Role-based Access Control",
-                "Thermal Printer Support"
-            ],
-            "endpoints": {
-                "auth": "/api/auth/*",
-                "sensors": "/api/sensors/*",  # NEW
-                "calibration": "/api/calibration/*",
-                "audit": "/api/audit/*",
-                "logs": "/api/logs/*",
-                "status": "/api/status",
-                "docs": "/docs"
-            },
-            "new_in_v3": [
-                "Multiple pH sensors support (PH-001, PH-002, ...)",
-                "Hardware auto-detection",
-                "Per-sensor calibration coefficients",
-                "Sensor-specific data filtering",
-                "Sensor remapping capabilities"
-            ]
-        }
+        return {"name": "CREST Backend API", "version": API_VERSION}
 
     return app

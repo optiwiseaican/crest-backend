@@ -4,14 +4,29 @@ Generates professional PDF reports for logs, audits, and calibration data
 """
 
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter, A4
+from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
-from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+from reportlab.lib.enums import TA_CENTER
 from datetime import datetime
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
+from xml.sax.saxutils import escape
 import io
+
+
+def _text(value: Any, default: str = '-', max_len: Optional[int] = None) -> str:
+    """Cell text that is never None and optionally truncated."""
+    text = default if value is None or value == '' else str(value)
+    return text[:max_len] if max_len else text
+
+
+def _number(value: Any, decimals: int, default: str = '-') -> str:
+    """Formatted number, or a dash when the value is missing or not numeric."""
+    try:
+        return f"{float(value):.{decimals}f}"
+    except (TypeError, ValueError):
+        return default
 
 
 class PDFGenerator:
@@ -94,7 +109,7 @@ class PDFGenerator:
         # Summary
         summary_text = f"""
         <b>Total Records:</b> {len(logs)}<br/>
-        <b>Sensor ID:</b> {sensor_id or 'All Sensors'}<br/>
+        <b>Sensor ID:</b> {escape(str(sensor_id)) if sensor_id else 'All Sensors'}<br/>
         <b>Generated:</b> {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
         """
         summary = Paragraph(summary_text, self.styles['CustomBody'])
@@ -109,13 +124,13 @@ class PDFGenerator:
             # Table rows
             for log in logs:
                 data.append([
-                    str(log.get('id', '')),
-                    log.get('date_time', '')[:19],  # Trim to datetime
-                    log.get('user_name', 'Unknown'),
-                    f"{log.get('ph', 0):.2f}",
-                    f"{log.get('temperature', 0):.1f}",
-                    log.get('field1', '-'),
-                    log.get('mode', 'Manual')
+                    _text(log.get('id'), ''),
+                    _text(log.get('date_time'), '', 19).replace('T', ' '),
+                    _text(log.get('user_name'), 'Unknown', 24),
+                    _number(log.get('ph'), 2),
+                    _number(log.get('temperature'), 1),
+                    _text(log.get('field1'), '-', 24),
+                    _text(log.get('mode'), 'Manual')
                 ])
             
             # Create table
@@ -180,7 +195,7 @@ class PDFGenerator:
             
             for audit in audits:
                 data.append([
-                    audit.get('timestamp', '')[:19],
+                    _text(audit.get('timestamp'), '', 19),
                     audit.get('user_name', 'System'),
                     audit.get('action', ''),
                     audit.get('entity_type', ''),
@@ -238,17 +253,17 @@ class PDFGenerator:
         
         # Table
         if calibrations:
-            data = [['Date', 'Sensor ID', 'Type', 'pH', 'Slope', 'Offset', 'Status']]
-            
+            data = [['Date', 'Sensor ID', 'Type', 'Temp (°C)', 'Slope (%)', 'Result', 'Performed by']]
+
             for cal in calibrations:
                 data.append([
-                    cal.get('timestamp', '')[:10],
-                    cal.get('sensor_id', 'N/A'),
-                    cal.get('calibration_type', ''),
-                    f"{cal.get('ph_value', 0):.2f}",
-                    f"{cal.get('slope', 0):.2f}",
-                    f"{cal.get('offset', 0):.2f}",
-                    cal.get('status', 'completed')
+                    _text(cal.get('timestamp'), '', 16),
+                    _text(cal.get('sensor_id'), 'N/A'),
+                    _text(cal.get('calibration_type'), ''),
+                    _number(cal.get('temperature'), 1),
+                    _number(cal.get('slope'), 1),
+                    _text(cal.get('slope_status'), '-'),
+                    _text(cal.get('performed_by'), '-', 24)
                 ])
             
             table = Table(data, repeatRows=1)

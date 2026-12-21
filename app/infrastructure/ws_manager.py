@@ -1,44 +1,58 @@
-# WebSocket manager for broadcasting real-time updates including alerts
+"""Tracks connected WebSocket clients so server-side events (alerts) can be pushed to them."""
+import asyncio
+import logging
+from typing import Dict
 
-from typing import Set
 from fastapi import WebSocket
-import json
+
+logger = logging.getLogger(__name__)
+
 
 class WSManager:
     def __init__(self):
-        self.active: Set[WebSocket] = set()
+        # One lock per socket: the live-data loop and alert broadcasts must not write at once.
+        self._clients: Dict[WebSocket, asyncio.Lock] = {}
 
-    async def connect(self, ws: WebSocket):
+    @property
+    def active(self):
+        return set(self._clients)
+
+    def register(self, ws: WebSocket) -> None:
+        """Start tracking an already-accepted socket."""
+        self._clients[ws] = asyncio.Lock()
+
+    async def connect(self, ws: WebSocket) -> None:
+        """Accept a socket and start tracking it."""
         await ws.accept()
-        self.active.add(ws)
+        self.register(ws)
 
-    def disconnect(self, ws: WebSocket):
-        self.active.discard(ws)
+    def disconnect(self, ws: WebSocket) -> None:
+        self._clients.pop(ws, None)
 
-    async def broadcast(self, data):
-        """Broadcast general sensor data to all connected clients"""
-        for ws in list(self.active):
+    async def send(self, ws: WebSocket, data) -> None:
+        """Send JSON to one tracked client. Raises if the socket is gone."""
+        lock = self._clients.get(ws)
+        if lock is None:
+            await ws.send_json(data)
+            return
+        async with lock:
+            await ws.send_json(data)
+
+    async def broadcast(self, data) -> None:
+        """Send JSON to every connected client, dropping the ones that fail."""
+        for ws in list(self._clients):
             try:
-                await ws.send_json(data)
+                await self.send(ws, data)
             except Exception:
                 self.disconnect(ws)
 
-    async def broadcast_alert(self, alert_data: dict, event_type: str = "alert_created"):
+    async def broadcast_alert(self, alert_data: dict, event_type: str = "alert_created") -> None:
+        """Push an alert event ({type, data, timestamp}) to every connected client.
+
+        event_type: alert_created, alert_acknowledged or alert_resolved.
         """
-        Broadcast alert-specific events to all connected clients
-        
-        Args:
-            alert_data: Alert information (id, title, message, severity, sensor_id, etc.)
-            event_type: Type of alert event (alert_created, alert_acknowledged, alert_resolved)
-        """
-        message = {
+        await self.broadcast({
             "type": event_type,
             "data": alert_data,
-            "timestamp": alert_data.get("created_at") or alert_data.get("updated_at")
-        }
-        
-        for ws in list(self.active):
-            try:
-                await ws.send_json(message)
-            except Exception:
-                self.disconnect(ws)
+            "timestamp": alert_data.get("created_at") or alert_data.get("updated_at"),
+        })

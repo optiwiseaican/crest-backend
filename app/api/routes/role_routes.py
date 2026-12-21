@@ -1,70 +1,64 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Header
-from pydantic import BaseModel
+import logging
 from typing import List, Optional
-import aiosqlite
 
+import aiosqlite
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
+
+from ...deps import (
+    client_info, get_current_user, require_change_reason, require_permission, require_recent_reauth,
+)
 from ...infrastructure.database import get_db
-from ...services.role_service import RoleService
-from ...services.auth_service import AuthService
+from ...services.audit_service import AuditService
+from ...services.role_service import RoleError, RoleService
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/roles", tags=["roles"])
 
-
-# Dependency to get current authenticated user
-async def get_current_user(
-    authorization: Optional[str] = Header(None),
-    db: aiosqlite.Connection = Depends(get_db)
-):
-    """Dependency to get current authenticated user"""
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated"
-        )
-
-    token = authorization.replace("Bearer ", "")
-    user = await AuthService.get_current_user(db, token)
-
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token"
-        )
-
-    return user
+# Either permission lets a user manage roles.
+manage_roles = require_permission("assign_roles", "manage_roles")
 
 
-# Request/Response Models
 class CreateRoleRequest(BaseModel):
-    name: str
-    display_name: str
-    description: Optional[str] = None
+    name: str = Field(min_length=1, max_length=50)
+    display_name: str = Field(min_length=1, max_length=100)
+    description: Optional[str] = Field(default=None, max_length=500)
     permissions: List[str]
 
 
 class UpdateRoleRequest(BaseModel):
-    display_name: Optional[str] = None
-    description: Optional[str] = None
+    display_name: Optional[str] = Field(default=None, max_length=100)
+    description: Optional[str] = Field(default=None, max_length=500)
 
 
 class UpdatePermissionsRequest(BaseModel):
     permissions: List[str]
 
 
-# Routes
+def _http_error(error: RoleError) -> HTTPException:
+    return HTTPException(status_code=error.status_code, detail=str(error))
+
+
+async def _role_or_404(db: aiosqlite.Connection, role_id: int):
+    role = await RoleService.get_role_by_id(db, role_id)
+    if not role:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found")
+    return role
+
+
+# NOTE: declared before "/{role_id}" so it can never be captured by that route.
+@router.get("/permissions/available")
+async def get_available_permissions(current_user: dict = Depends(get_current_user)):
+    """Every permission key that can be granted to a role."""
+    return {"permissions": [p.to_dict() for p in RoleService.get_all_permissions()]}
+
+
 @router.get("")
 async def get_all_roles(
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(manage_roles),
 ):
-    """Get all roles (Admin only)"""
-    # Check if user has permission to view roles
-    if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to view roles"
-        )
-    
     roles = await RoleService.get_all_roles(db)
     return {"roles": [role.to_dict() for role in roles]}
 
@@ -73,237 +67,112 @@ async def get_all_roles(
 async def get_role(
     role_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(manage_roles),
 ):
-    """Get a specific role by ID (Admin only)"""
-    if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to view roles"
-        )
-    
-    role = await RoleService.get_role_by_id(db, role_id)
-    if not role:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Role not found"
-        )
-    
-    return role.to_dict()
+    return (await _role_or_404(db, role_id)).to_dict()
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_role(
-    request: CreateRoleRequest,
+    payload: CreateRoleRequest,
+    request: Request,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(manage_roles),
 ):
-    """Create a new custom role (Admin only)"""
-    if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to create roles"
-        )
-    
-    # Check if role name already exists
-    existing_role = await RoleService.get_role_by_name(db, request.name)
-    if existing_role:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Role with this name already exists"
-        )
-    
-    # Validate permissions
-    valid_permissions = [p.key for p in RoleService.get_all_permissions()]
-    invalid_perms = [p for p in request.permissions if p not in valid_permissions]
-    if invalid_perms:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid permissions: {', '.join(invalid_perms)}"
-        )
-    
+    """Create a custom role."""
     try:
         role = await RoleService.create_role(
-            db,
-            request.name,
-            request.display_name,
-            request.description,
-            request.permissions
-        )
-        
-        # Log to audit trail
-        await db.execute("""
-            INSERT INTO audit_logs (user_id, action, entity_type, entity_id, new_value)
-            VALUES (?, ?, ?, ?, ?)
-        """, (current_user["id"], "create_role", "role", str(role.id), role.display_name))
-        await db.commit()
-        
-        return role.to_dict()
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create role: {str(e)}"
-        )
+            db, payload.name, payload.display_name, payload.description, payload.permissions)
+    except RoleError as error:
+        await db.rollback()
+        raise _http_error(error)
+
+    await AuditService.log_action(
+        db=db, user_id=current_user["id"], action="create_role", entity_type="role",
+        entity_id=str(role.id),
+        new_value=f"{role.display_name} ({len(role.permissions or [])} permissions)",
+        **client_info(request))
+    return role.to_dict()
 
 
-@router.put("/{role_id}")
+@router.put("/{role_id}", dependencies=[Depends(require_change_reason)])
 async def update_role(
     role_id: int,
-    request: UpdateRoleRequest,
+    payload: UpdateRoleRequest,
+    request: Request,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(manage_roles),
 ):
-    """Update role details (Admin only)"""
-    if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to update roles"
-        )
-    
-    # Check if role exists
-    role = await RoleService.get_role_by_id(db, role_id)
-    if not role:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Role not found"
-        )
-    
+    """Update a role's display name and description."""
+    role = await _role_or_404(db, role_id)
     try:
-        success = await RoleService.update_role(
-            db,
-            role_id,
-            request.display_name,
-            request.description
-        )
-        
-        if success:
-            # Log to audit trail
-            await db.execute("""
-                INSERT INTO audit_logs (user_id, action, entity_type, entity_id, new_value)
-                VALUES (?, ?, ?, ?, ?)
-            """, (current_user["id"], "update_role", "role", str(role_id), request.display_name or role.display_name))
-            await db.commit()
-            
-            return {"message": "Role updated successfully"}
-        else:
-            return {"message": "No changes made"}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update role: {str(e)}"
-        )
+        changed = await RoleService.update_role(db, role_id, payload.display_name, payload.description)
+    except RoleError as error:
+        await db.rollback()
+        raise _http_error(error)
+    if not changed:
+        return {"message": "No changes made"}
+
+    await AuditService.log_action(
+        db=db, user_id=current_user["id"], action="update_role", entity_type="role",
+        entity_id=str(role_id), old_value=role.display_name,
+        new_value=payload.display_name or role.display_name, **client_info(request))
+    return {"message": "Role updated successfully"}
 
 
-@router.delete("/{role_id}")
+@router.delete("/{role_id}", dependencies=[Depends(require_change_reason)])
 async def delete_role(
     role_id: int,
+    request: Request,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(manage_roles),
 ):
-    """Delete a custom role (Admin only, cannot delete predefined roles)"""
-    if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to delete roles"
-        )
-    
+    """Delete a custom role that no user is assigned to."""
+    role = await _role_or_404(db, role_id)
     try:
-        success = await RoleService.delete_role(db, role_id)
-        
-        if success:
-            # Log to audit trail
-            await db.execute("""
-                INSERT INTO audit_logs (user_id, action, entity_type, entity_id)
-                VALUES (?, ?, ?, ?)
-            """, (current_user["id"], "delete_role", "role", str(role_id)))
-            await db.commit()
-            
-            return {"message": "Role deleted successfully"}
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Role not found"
-            )
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e)
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete role: {str(e)}"
-        )
+        await RoleService.delete_role(db, role_id)
+    except RoleError as error:
+        await db.rollback()
+        raise _http_error(error)
+
+    await AuditService.log_action(
+        db=db, user_id=current_user["id"], action="delete_role", entity_type="role",
+        entity_id=str(role_id), old_value=role.display_name, **client_info(request))
+    return {"message": "Role deleted successfully"}
 
 
 @router.get("/{role_id}/permissions")
 async def get_role_permissions(
     role_id: int,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(manage_roles),
 ):
-    """Get permissions for a specific role"""
-    if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to view role permissions"
-        )
-    
-    permissions = await RoleService.get_role_permissions(db, role_id)
-    return {"permissions": permissions}
+    await _role_or_404(db, role_id)
+    return {"permissions": await RoleService.get_role_permissions(db, role_id)}
 
 
-@router.put("/{role_id}/permissions")
+@router.put("/{role_id}/permissions", dependencies=[Depends(require_change_reason), Depends(require_recent_reauth())])
 async def update_role_permissions(
     role_id: int,
-    request: UpdatePermissionsRequest,
+    payload: UpdatePermissionsRequest,
+    request: Request,
     db: aiosqlite.Connection = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(manage_roles),
 ):
-    """Update permissions for a role (Admin only)"""
-    if not await RoleService.has_permission(db, current_user["id"], "assign_roles"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to update role permissions"
-        )
-    
-    # Validate permissions
-    valid_permissions = [p.key for p in RoleService.get_all_permissions()]
-    invalid_perms = [p for p in request.permissions if p not in valid_permissions]
-    if invalid_perms:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid permissions: {', '.join(invalid_perms)}"
-        )
-    
+    """Replace the permissions of a role."""
+    role = await _role_or_404(db, role_id)
     try:
-        success = await RoleService.update_role_permissions(db, role_id, request.permissions)
-        
-        if success:
-            # Log to audit trail
-            await db.execute("""
-                INSERT INTO audit_logs (user_id, action, entity_type, entity_id, new_value)
-                VALUES (?, ?, ?, ?, ?)
-            """, (current_user["id"], "update_role_permissions", "role", str(role_id), f"{len(request.permissions)} permissions"))
-            await db.commit()
-            
-            return {"message": "Permissions updated successfully"}
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Role not found"
-            )
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update permissions: {str(e)}"
-        )
+        await RoleService.update_role_permissions(db, role_id, payload.permissions)
+    except RoleError as error:
+        await db.rollback()
+        raise _http_error(error)
 
-
-@router.get("/permissions/available")
-async def get_available_permissions(
-    current_user: dict = Depends(get_current_user)
-):
-    """Get all available permissions"""
-    permissions = RoleService.get_all_permissions()
-    return {"permissions": [p.to_dict() for p in permissions]}
+    await AuditService.log_action(
+        db=db, user_id=current_user["id"], action="update_role_permissions", entity_type="role",
+        entity_id=str(role_id),
+        old_value=f"{len(role.permissions or [])} permissions",
+        new_value=(f"{len(set(payload.permissions))} permissions; "
+                   f"granted=[{', '.join(sorted(set(payload.permissions) - set(role.permissions or [])))}]; "
+                   f"revoked=[{', '.join(sorted(set(role.permissions or []) - set(payload.permissions)))}]"),
+        **client_info(request))
+    return {"message": "Permissions updated successfully"}

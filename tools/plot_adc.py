@@ -1,16 +1,21 @@
-# backend/app/utils/plot_adc.py
+"""Live plot of one ADC input: raw, filtered and moving average.
+
+Development tool (needs requirements-dev.txt). Run on the Pi with the backend stopped,
+because it reads the ADC directly:
+
+    python tools/plot_adc.py [address] [channel]      e.g.  python tools/plot_adc.py 0x48 0
+"""
 import asyncio
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from collections import deque
 import numpy as np
 from scipy.signal import savgol_filter, medfilt, butter, lfilter
-from ..infrastructure.json_store import JsonStore
 from pathlib import Path
 
 class ADCPlotter:
-    def __init__(self, store: JsonStore, window_size=25, filter_type='lpf'):
-        self.store = store
+    def __init__(self, read_voltage_mv, window_size=25, filter_type='lpf'):
+        self.read_voltage_mv = read_voltage_mv  # callable returning the current voltage in mV
         self.window_size = window_size
         self.filter_type = filter_type
         
@@ -121,9 +126,9 @@ class ADCPlotter:
     
     def update(self, frame):
         try:
-            # Get current voltage from store
-            state = self.store.get_all()
-            voltage_mv = state.get('voltage_mv', 0.0)
+            voltage_mv = self.read_voltage_mv()
+            if voltage_mv is None:
+                return self.line1, self.line2, self.line3
             
             # Update raw data
             self.raw_data.append(voltage_mv)
@@ -194,20 +199,25 @@ class ADCPlotter:
 # Standalone script to run the plotter
 if __name__ == "__main__":
     import sys
-    sys.path.append(str(Path(__file__).parent.parent.parent))
+    sys.path.append(str(Path(__file__).resolve().parent.parent))
     
-    from app.infrastructure.json_store import JsonStore
-    from pathlib import Path
-    
-    # Initialize store
-    store_path = Path(__file__).parent.parent.parent / "data" / "data_store.json"
-    store = JsonStore(store_path)
-    
+    from app.domain.real_adc import get_real_adc, parse_adc_address
+
+    address = parse_adc_address(sys.argv[1] if len(sys.argv) > 1 else "0x48")
+    channel = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    adc = get_real_adc()
+    if address is None or not adc.is_available():
+        sys.exit("ADC not available (run this on the Pi, address 0x48-0x4B)")
+
+    def read_voltage_mv():
+        samples = adc.read_samples_mv(address, channel, 1)
+        return samples[0] if samples else None
+
     # Filter options: 'savgol', 'median', 'ema', 'lpf', 'hpf', 'bpf'
     filter_type = 'lpf'  # Set to Low Pass Filter as requested
     
     # Create and run plotter
-    plotter = ADCPlotter(store, window_size=25, filter_type=filter_type)
+    plotter = ADCPlotter(read_voltage_mv, window_size=25, filter_type=filter_type)
     print("🎨 Starting live ADC plotter...")
     print("📊 Red line: Raw ADC data (noisy)")
     print(f"📉 Cyan line: {filter_type.upper()} filtered data (Low Pass)")

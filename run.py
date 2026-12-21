@@ -1,6 +1,12 @@
 import uvicorn
 
-if __name__ == "__main__":
-    uvicorn.run("app.app:create_app", factory=True, reload=True, host="0.0.0.0", port=8000)
+from app.config import settings
 
-#commit until we change the multiple ph logic added
+if __name__ == "__main__":
+    uvicorn.run(
+        "app.app:create_app",
+        factory=True,
+        host=settings.HOST,
+        port=settings.PORT,
+        reload=settings.RELOAD,
+    )

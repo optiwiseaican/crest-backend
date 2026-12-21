@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from datetime import datetime
 from typing import List, Optional
 
 
@@ -12,8 +11,8 @@ class Role:
     description: Optional[str]
     is_predefined: bool
     is_active: bool
-    created_at: datetime
-    updated_at: datetime
+    created_at: Optional[str]  # local time, as stored in SQLite
+    updated_at: Optional[str]
     permissions: Optional[List[str]] = None  # List of permission keys
     
     def to_dict(self):
@@ -24,28 +23,9 @@ class Role:
             'description': self.description,
             'is_predefined': self.is_predefined,
             'is_active': self.is_active,
-            'created_at': self.created_at.isoformat() if isinstance(self.created_at, datetime) else self.created_at,
-            'updated_at': self.updated_at.isoformat() if isinstance(self.updated_at, datetime) else self.updated_at,
+            'created_at': self.created_at,
+            'updated_at': self.updated_at,
             'permissions': self.permissions or []
-        }
-
-
-@dataclass
-class RolePermission:
-    """Permission assignment for a role"""
-    id: int
-    role_id: int
-    permission_key: str
-    is_granted: bool
-    created_at: datetime
-    
-    def to_dict(self):
-        return {
-            'id': self.id,
-            'role_id': self.role_id,
-            'permission_key': self.permission_key,
-            'is_granted': self.is_granted,
-            'created_at': self.created_at.isoformat() if isinstance(self.created_at, datetime) else self.created_at
         }
 
 
@@ -216,6 +196,67 @@ AVAILABLE_PERMISSIONS = [
         label='Backup / restore data',
         description='Perform database backup and restore operations',
         category='Administration'
+    ),
+    Permission(
+        key='manage_probes',
+        label='Manage probes',
+        description='Register probes and change their lifecycle status',
+        category='Operations'
+    ),
+    Permission(
+        key='file_manager_view',
+        label='View managed files',
+        description='List and inspect stored reports and exports',
+        category='File Manager'
+    ),
+    Permission(
+        key='file_manager_download',
+        label='Download managed files',
+        description='Take a copy of a stored report or export',
+        category='File Manager'
+    ),
+    Permission(
+        key='file_manager_manage',
+        label='Archive / restore / delete files',
+        description='Change the status of stored reports and exports',
+        category='File Manager'
+    ),
+    Permission(
+        key='audit_trail_view_all',
+        label='View the full audit trail',
+        description='Read, verify and review every user\'s audit records',
+        category='Administration'
+    ),
+    # Electronic signatures
+    Permission(
+        key='esign_prepare',
+        label='Sign as Prepared By',
+        description='Submit a record for review with an electronic signature',
+        category='Electronic Signature'
+    ),
+    Permission(
+        key='esign_review',
+        label='Sign as Checked/Reviewed By',
+        description='Review a prepared record with an electronic signature',
+        category='Electronic Signature'
+    ),
+    Permission(
+        key='esign_approve',
+        label='Sign as Approved By',
+        description='Approve a reviewed record with an electronic signature',
+        category='Electronic Signature'
+    ),
+    Permission(
+        key='esign_reject',
+        label='Sign as Rejected By',
+        description='Reject a prepared or reviewed record with an electronic signature',
+        category='Electronic Signature'
+    ),
+    Permission(
+        key='esign_configure',
+        label='Configure signature workflow',
+        description='Change electronic signature workflow rules',
+        category='Electronic Signature'
     ),
     Permission(
         key='configure_network',
