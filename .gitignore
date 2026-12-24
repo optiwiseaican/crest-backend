@@ -14,7 +14,8 @@ env/
 # Environment & secrets
 .env
 .env.*
-!example.env
+!.env.example
+data/.secret_key
 
 # Build / distribution
 build/
@@ -22,7 +23,12 @@ dist/
 *.egg-info/
 *.egg
 .eggs/
+
+# Runtime data (database, live state, backups)
 data/data_store.json
+data/data_store.tmp
+data/*.pre-fix-backup.*
+data/*.bak
 
 # Unit test / coverage reports
 htmlcov/
@@ -53,9 +59,12 @@ coverage.xml
 .DS_Store
 Thumbs.db
 
-# FastAPI / Uvicorn specific
+# SQLite journals
 *.sqlite-shm
 *.sqlite-wal
+*.db-shm
+*.db-wal
+*.db-journal
 
 # Optional: local development scripts
 scripts/local_*.sh

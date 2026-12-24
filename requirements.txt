@@ -1,69 +1,36 @@
-# Core FastAPI dependencies
+# Runtime dependencies - installs on any OS.
+#   Raspberry Pi hardware drivers:  pip install -r requirements-pi.txt
+#   Plotting / type-checking tools: pip install -r requirements-dev.txt
+
+# Web framework and server
 fastapi==0.115.14
-uvicorn==0.30.6
 starlette==0.46.2
-aiosqlite==0.21.0
+uvicorn==0.30.6
+websockets==15.0.1
+httptools==0.7.1
+uvloop==0.22.1; sys_platform != "win32"
+watchfiles==1.1.1
+
+# Settings and validation
 pydantic==2.12.5
 pydantic-settings==2.5.2
-pydantic_core==2.41.5
-
-# Authentication & Security
-passlib==1.7.4
-PyJWT==2.10.1
-python-multipart==0.0.20
-bcrypt==4.0.1
-cryptography==43.0.0
-
-# Utilities
 python-dotenv==1.0.1
-python-dateutil==2.9.0
 email-validator==2.3.0
 
-# ASGI Server
-uvloop==0.22.1
-httptools==0.7.1
-watchfiles==1.1.1
-websockets==15.0.1
+# Database
+aiosqlite==0.21.0
 
-# Raspberry Pi Hardware - ADC & Sensors
-Adafruit-Blinka==8.68.0
-adafruit-circuitpython-ads1x15==3.0.2
-adafruit-circuitpython-busdevice==5.2.14
-adafruit-circuitpython-max31865==2.2.26
-Adafruit-PlatformDetect==3.85.0
-Adafruit-PureIO==1.1.11
+# Authentication
+PyJWT==2.10.1
+passlib==1.7.4
+# passlib 1.7.4 is not compatible with bcrypt >= 4.1
+bcrypt==4.0.1
 
-# Raspberry Pi Hardware - GPIO
-# Note: Install these via apt instead: sudo apt-get install python3-lgpio python3-spidev python3-rpi.gpio
-# RPi.GPIO==0.7.1
-# gpiod==2.2.0
-gpiozero==2.0.1
-# lgpio==0.2.2.0
-# rpi-lgpio==0.6
-# spidev==3.6
-smbus2==0.4.3
-
-# Thermal Printer (Serial Communication)
+# Thermal printer (serial)
 pyserial==3.5
 
-# Data Processing & Analysis (for plot_adc.py utility)
-numpy==2.2.4
-scipy==1.16.3
-matplotlib==3.10.7
-
-# PDF Generation (for reports if needed)
+# PDF reports
 reportlab==4.3.1
 
-# HTTP Client
-requests==2.32.3
-urllib3==2.3.0
-certifi==2025.1.31
-
-# Type Checking (development)
-mypy==1.15.0
-mypy-extensions==1.0.0
-typing_extensions==4.15.0
-annotated-types==0.7.0
-
-# Standard Library Enhancements
-python-prctl==1.8.1
+# Probe photos
+pillow>=10.3,<14

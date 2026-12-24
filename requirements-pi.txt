@@ -1,0 +1,15 @@
+# Raspberry Pi hardware drivers (ADS1115 ADC, MAX31865 RTD, GPIO).
+# Install on the Pi in addition to requirements.txt.
+#
+# Install these with apt rather than pip:
+#   sudo apt-get install python3-lgpio python3-spidev python3-rpi.gpio
+-r requirements.txt
+
+Adafruit-Blinka==8.68.0
+adafruit-circuitpython-ads1x15==3.0.2
+adafruit-circuitpython-busdevice==5.2.14
+adafruit-circuitpython-max31865==2.2.26
+Adafruit-PlatformDetect==3.85.0
+Adafruit-PureIO==1.1.11
+gpiozero==2.0.1
+smbus2==0.4.3

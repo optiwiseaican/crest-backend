@@ -1,292 +1,160 @@
-import aiosqlite
-from typing import List, Dict, Optional
-from datetime import datetime
+"""Calibration history queries (tables `calibrations` and `calibration_points`)."""
 import logging
+import uuid
+from datetime import datetime
+from typing import Dict, List, Optional
+
+import aiosqlite
+
+from ..services.calibration_compliance import IN_USE_FILTER
 
 logger = logging.getLogger(__name__)
 
+# Rows the sensor loop converts pH with. Anything else ('imported') is a record only.
+STATUS_COMPLETED = "completed"
+STATUS_IMPORTED = "imported"
+# Made on this instrument but outside the acceptance limits: kept, never used.
+STATUS_FAILED = "failed"
+
+_SELECT = """
+    SELECT c.*, COALESCE(c.operator_username, u.username) AS performed_by_username,
+           COALESCE(c.operator_name, u.full_name) AS performed_by_name,
+           i.reason AS invalidation_reason, i.invalidated_at, i.invalidated_by_username
+    FROM calibrations c
+    LEFT JOIN users u ON c.performed_by = u.id
+    LEFT JOIN calibration_invalidations i ON i.calibration_row_id = c.id
+"""
+
+
+_EXTRA_COLUMNS = frozenset({
+    "result", "failure_reasons", "slope_mv_per_ph", "offset_mv", "ph7_voltage_mv",
+    "max_deviation_ph", "acceptance_profile", "next_due_at", "timestamp_utc",
+    "operator_username", "operator_name", "probe_id",
+})
+
+
+def new_calibration_id() -> str:
+    """Unique, sortable id, e.g. CAL-20260131-101500-3f9a2c."""
+    return f"CAL-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+
 
 class CalibrationHistoryStore:
-    """Store for managing calibration history in database"""
-
     @staticmethod
-    async def save_calibration(
-        db: aiosqlite.Connection,
-        device_id: str,
-        mode: str,
-        temperature: float,
-        slope_average: float,
-        points: List[Dict],
-        user_id: Optional[int] = None,
-        notes: Optional[str] = None,
-        sensor_id: Optional[str] = None  # NEW: sensor_id parameter
-    ) -> Dict:
-        """Save a calibration to database"""
-        try:
-            # Generate calibration ID
-            calibration_id = f"cal_{int(datetime.now().timestamp())}"
+    async def insert_calibration(
+            db: aiosqlite.Connection, *, calibration_id: str, device_id: str, mode: str,
+            temperature: Optional[float], slope_average: Optional[float],
+            slope_total: Optional[float], status: str, user_id: Optional[int],
+            sensor_id: Optional[str], coefficients_json: Optional[str], points: List[Dict],
+            notes: Optional[str] = None, extra: Optional[Dict] = None) -> int:
+        """Insert a calibration and its points. Does NOT commit: the caller owns the transaction.
 
-            # Insert calibration record with sensor_id
-            cursor = await db.execute("""
-                INSERT INTO calibrations (
-                    calibration_id, device_id, mode, temperature, 
-                    slope_average, performed_by, notes, status, sensor_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                calibration_id,
-                device_id,
-                mode,
-                temperature,
-                slope_average,
-                user_id,
-                notes,
-                "completed",
-                sensor_id  # NEW: Include sensor_id
-            ))
-
-            cal_id = cursor.lastrowid
-
-            # Insert calibration points
-            for point in points:
-                await db.execute("""
-                    INSERT INTO calibration_points (
-                        calibration_id, step, buffer_ph, buffer_name,
-                        captured_voltage, datetime
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                """, (
-                    cal_id,
-                    point["step"],
-                    point["buffer_ph"],
-                    point["buffer_name"],
-                    point["captured_voltage"],
-                    point["datetime"]
-                ))
-
-            await db.commit()
-
-            logger.info(f"✅ Calibration saved: {calibration_id} by user {user_id}")
-
-            return {
-                "id": cal_id,
-                "calibration_id": calibration_id,
-                "device_id": device_id,
-                "mode": mode,
-                "temperature": temperature,
-                "slope_average": slope_average,
-                "timestamp": datetime.now().isoformat()
-            }
-
-        except Exception as e:
-            logger.error(f"Failed to save calibration: {e}")
-            await db.rollback()
-            raise
-
-    @staticmethod
-    async def get_all_calibrations(
-        db: aiosqlite.Connection,
-        device_id: Optional[str] = None,
-        sensor_id: Optional[str] = None,  # NEW: sensor_id filter
-        user_id: Optional[int] = None,
-        limit: int = 50
-    ) -> List[Dict]:
-        """Get all calibrations with optional filters"""
-        query = """
-            SELECT 
-                c.*,
-                u.username as performed_by_username,
-                u.full_name as performed_by_name
-            FROM calibrations c
-            LEFT JOIN users u ON c.performed_by = u.id
-            WHERE 1=1
+        `extra` holds the acceptance columns (result, failure_reasons, slope_mv_per_ph,
+        offset_mv, ph7_voltage_mv, max_deviation_ph, acceptance_profile, next_due_at,
+        timestamp_utc, operator_username, operator_name). Records cannot be changed later.
         """
-        params = []
+        extra = {k: v for k, v in (extra or {}).items() if k in _EXTRA_COLUMNS}
+        columns = ["calibration_id", "device_id", "mode", "temperature", "slope_average",
+                   "slope_total", "status", "performed_by", "sensor_id", "phCalCoeff", "notes",
+                   *extra]
+        values = [calibration_id, device_id, mode, temperature, slope_average, slope_total, status,
+                  user_id, sensor_id, coefficients_json, notes, *extra.values()]
+        cursor = await db.execute(
+            f"INSERT INTO calibrations ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
+            values)
+        row_id = cursor.lastrowid
+        await db.executemany("""
+            INSERT INTO calibration_points (calibration_id, step, buffer_ph, buffer_name,
+                                            captured_voltage, datetime, back_calculated_ph, deviation_ph)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, [(row_id, p["step"], p["buffer_ph"], p["buffer_name"], p["captured_voltage"], p["datetime"],
+               p.get("back_calculated_ph"), p.get("deviation_ph"))
+              for p in points])
+        return row_id
 
-        if device_id:
-            query += " AND c.device_id = ?"
-            params.append(device_id)
-
-        if sensor_id:  # NEW: Filter by sensor_id
-            query += " AND c.sensor_id = ?"
-            params.append(sensor_id)
-
-        if user_id:
-            query += " AND c.performed_by = ?"
-            params.append(user_id)
-
-        query += " ORDER BY c.timestamp DESC LIMIT ?"
-        params.append(limit)
-
-        cursor = await db.execute(query, params)
-        calibrations = await cursor.fetchall()
-
+    @staticmethod
+    async def _attach_points(db: aiosqlite.Connection, calibrations: List[Dict]) -> List[Dict]:
         if not calibrations:
             return []
-
-        # Fetch all calibration points in one query (fix N+1 problem)
-        cal_ids = [cal["id"] for cal in calibrations]
-        points_query = """
-            SELECT * FROM calibration_points 
-            WHERE calibration_id IN ({})
-            ORDER BY calibration_id, step
-        """.format(','.join(['?'] * len(cal_ids)))
-        
-        points_cursor = await db.execute(points_query, cal_ids)
-        all_points = await points_cursor.fetchall()
-        
-        # Group points by calibration_id
-        points_by_cal_id = {}
-        for point in all_points:
-            cal_id = point["calibration_id"]
-            if cal_id not in points_by_cal_id:
-                points_by_cal_id[cal_id] = []
-            points_by_cal_id[cal_id].append(dict(point))
-
-        # Build result with points attached
-        result = []
-        for cal in calibrations:
-            cal_dict = dict(cal)
-            cal_dict["points"] = points_by_cal_id.get(cal_dict["id"], [])
-            result.append(cal_dict)
-
-        return result
+        ids = [c["id"] for c in calibrations]
+        cursor = await db.execute(
+            f"SELECT * FROM calibration_points WHERE calibration_id IN ({','.join('?' * len(ids))}) "
+            "ORDER BY calibration_id, step", ids)
+        by_calibration: Dict[int, List[Dict]] = {}
+        for point in await cursor.fetchall():
+            by_calibration.setdefault(point["calibration_id"], []).append(dict(point))
+        for calibration in calibrations:
+            calibration["points"] = by_calibration.get(calibration["id"], [])
+        return calibrations
 
     @staticmethod
-    async def get_last_calibration(
-        db: aiosqlite.Connection,
-        device_id: Optional[str] = None,
-        sensor_id: Optional[str] = None  # NEW: sensor_id filter
-    ) -> Optional[Dict]:
-        """Get the most recent calibration"""
-        query = """
-            SELECT 
-                c.*,
-                u.username as performed_by_username,
-                u.full_name as performed_by_name
-            FROM calibrations c
-            LEFT JOIN users u ON c.performed_by = u.id
-            WHERE 1=1
-        """
-        params = []
-
-        if device_id:
-            query += " AND c.device_id = ?"
-            params.append(device_id)
-
-        if sensor_id:  # NEW: Filter by sensor_id
-            query += " AND c.sensor_id = ?"
-            params.append(sensor_id)
-
-        query += " ORDER BY c.timestamp DESC LIMIT 1"
-
+    async def get_all_calibrations(db: aiosqlite.Connection, device_id: Optional[str] = None,
+                                   sensor_id: Optional[str] = None, user_id: Optional[int] = None,
+                                   limit: int = 50) -> List[Dict]:
+        query, params = _SELECT + " WHERE 1=1", []
+        for column, value in (("c.device_id", device_id), ("c.sensor_id", sensor_id),
+                              ("c.performed_by", user_id)):
+            if value:
+                query += f" AND {column} = ?"
+                params.append(value)
+        query += " ORDER BY c.timestamp DESC, c.id DESC LIMIT ?"
+        params.append(limit)
         cursor = await db.execute(query, params)
-        cal = await cursor.fetchone()
+        rows = [dict(row) for row in await cursor.fetchall()]
+        return await CalibrationHistoryStore._attach_points(db, rows)
 
-        if not cal:
+    @staticmethod
+    async def get_last_calibration(db: aiosqlite.Connection, device_id: Optional[str] = None,
+                                   sensor_id: Optional[str] = None) -> Optional[Dict]:
+        rows = await CalibrationHistoryStore.get_all_calibrations(
+            db, device_id=device_id, sensor_id=sensor_id, limit=1)
+        return rows[0] if rows else None
+
+    @staticmethod
+    async def get_calibration(db: aiosqlite.Connection, row_id: Optional[int] = None,
+                              calibration_id: Optional[str] = None) -> Optional[Dict]:
+        if row_id is not None:
+            cursor = await db.execute(_SELECT + " WHERE c.id = ?", (row_id,))
+        elif calibration_id:
+            cursor = await db.execute(_SELECT + " WHERE c.calibration_id = ?", (calibration_id,))
+        else:
             return None
-
-        cal_dict = dict(cal)
-
-        # Get calibration points
-        points_cursor = await db.execute("""
-            SELECT * FROM calibration_points 
-            WHERE calibration_id = ?
-            ORDER BY step
-        """, (cal_dict["id"],))
-        points = await points_cursor.fetchall()
-        cal_dict["points"] = [dict(p) for p in points]
-
-        return cal_dict
+        row = await cursor.fetchone()
+        if not row:
+            return None
+        return (await CalibrationHistoryStore._attach_points(db, [dict(row)]))[0]
 
     @staticmethod
-    async def delete_calibration(
-        db: aiosqlite.Connection,
-        calibration_id: int,
-        user_id: int
-    ) -> bool:
-        """Delete a calibration (cascades to points)"""
-        try:
-            # Get calibration info for audit log
-            cursor = await db.execute(
-                "SELECT * FROM calibrations WHERE id = ?",
-                (calibration_id,)
-            )
-            cal = await cursor.fetchone()
-
-            if not cal:
-                return False
-
-            # Delete calibration (points cascade)
-            await db.execute("DELETE FROM calibrations WHERE id = ?", (calibration_id,))
-            await db.commit()
-
-            logger.info(f"✅ Calibration {calibration_id} deleted by user {user_id}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to delete calibration: {e}")
-            await db.rollback()
-            raise
-
-    @staticmethod
-    async def clear_all_history(db: aiosqlite.Connection) -> bool:
-        """Clear all calibration history"""
-        try:
-            await db.execute("DELETE FROM calibration_points")
-            await db.execute("DELETE FROM calibrations")
-            await db.commit()
-
-            logger.info("✅ All calibration history cleared")
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to clear history: {e}")
-            await db.rollback()
-            raise
-
-    @staticmethod
-    async def get_calibration_stats(
-        db: aiosqlite.Connection,
-        device_id: Optional[str] = None
-    ) -> Dict:
-        """Get calibration statistics"""
-        query_params = []
-        where_clause = ""
-
-        if device_id:
-            where_clause = "WHERE device_id = ?"
-            query_params.append(device_id)
-
-        # Total calibrations
+    async def find_calibration(db: aiosqlite.Connection, device_id: str, timestamp: str) -> Optional[Dict]:
+        """Look a calibration up by the device id and timestamp a client was shown."""
         cursor = await db.execute(
-            f"SELECT COUNT(*) as total FROM calibrations {where_clause}",
-            query_params
-        )
-        total = (await cursor.fetchone())["total"]
+            _SELECT + " WHERE c.device_id = ? AND c.timestamp = ? ORDER BY c.id DESC LIMIT 1",
+            (device_id, timestamp))
+        row = await cursor.fetchone()
+        if not row:
+            return None
+        return (await CalibrationHistoryStore._attach_points(db, [dict(row)]))[0]
 
-        # Average slope
+    @staticmethod
+    async def repoint_sensor(db: aiosqlite.Connection, sensor_id: str) -> Optional[int]:
+        """Point the sensor at its newest accepted, not invalidated calibration (no commit)."""
+        row = await (await db.execute("""
+            SELECT c.id FROM calibrations c WHERE c.sensor_id = ? AND c.status = ?
+              AND """ + IN_USE_FILTER + """
+            ORDER BY c.id DESC LIMIT 1
+        """, (sensor_id, STATUS_COMPLETED))).fetchone()
+        replacement_id = row[0] if row else None
+        await db.execute("UPDATE sensors SET last_calibration_id = ? WHERE sensor_id = ?",
+                         (replacement_id, sensor_id))
+        return replacement_id
+
+    @staticmethod
+    async def get_stats(db: aiosqlite.Connection, sensor_id: Optional[str] = None) -> Dict:
+        where, params = ("WHERE sensor_id = ?", [sensor_id]) if sensor_id else ("", [])
         cursor = await db.execute(
-            f"SELECT AVG(slope_average) as avg_slope FROM calibrations {where_clause}",
-            query_params
-        )
-        avg_slope = (await cursor.fetchone())["avg_slope"]
-
-        # Calibrations by user
-        cursor = await db.execute(f"""
-            SELECT 
-                u.username,
-                COUNT(*) as count
-            FROM calibrations c
-            JOIN users u ON c.performed_by = u.id
-            {where_clause}
-            GROUP BY u.username
-            ORDER BY count DESC
-        """, query_params)
-        by_user = await cursor.fetchall()
-
-        return {
-            "total_calibrations": total,
-            "average_slope": round(avg_slope, 2) if avg_slope else 0,
-            "by_user": [dict(u) for u in by_user]
-        }
-
-
+            f"SELECT COUNT(*), AVG(slope_average) FROM calibrations {where}", params)
+        total, avg_slope = await cursor.fetchone()
+        cursor = await db.execute(
+            f"SELECT mode, COUNT(*) FROM calibrations {where} GROUP BY mode", params)
+        by_mode = {row[0]: row[1] for row in await cursor.fetchall()}
+        return {"total_calibrations": total or 0, "by_mode": by_mode,
+                "average_slope": round(avg_slope, 2) if avg_slope is not None else 0}

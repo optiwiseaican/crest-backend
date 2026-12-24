@@ -1,17 +1,44 @@
-# backend/app/api/routes/calibration.py
-from fastapi import APIRouter, Depends, HTTPException, status, Query
-from typing import Optional, List
-from pydantic import BaseModel, Field
+"""Calibration workflow endpoints (/api/calibration).
+
+Permissions: every step needs `perform_calibration`; printing needs `print_reports`;
+reading the status needs any logged-in user.
+
+One calibration can be in progress at a time. Errors:
+  400  invalid request or the captured points cannot produce a calibration
+  404  unknown sensor / calibration
+  409  another sensor is being calibrated, no calibration in progress, or the
+       reading is not stable yet
+"""
+import json
+import logging
+from typing import List, Optional
+
 import aiosqlite
-import time
-import json as json_lib
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
-from ...services.calibration_service import CalibrationService
-from ...services.audit_service import AuditService
+from ... import background
+from ...config import settings
+from datetime import datetime, timezone
+
+from ...deps import get_current_user, require_change_reason, require_permission, user_has_permission
+from ...services import calibration_compliance as compliance
+from ...services import probe_service as probes
+from ...services.audit_policies import ReasonError, format_utc, validate_reason
+from ...domain.calibration_engine import (
+    BUFFER_COUNTS, DEFAULT_BUFFERS, SLOPE_BANDS, CalibrationError, slope_status, validate_buffers,
+)
+from ...hardware.thermal_printer import get_printer, run_print
+from ...infrastructure.calibration_history_store_db import (
+    CalibrationHistoryStore, STATUS_COMPLETED, STATUS_FAILED, new_calibration_id,
+)
 from ...infrastructure.database import get_db
-from ...hardware.thermal_printer import get_printer
+from ...services.audit_service import AuditService
+from ...services.calibration_service import CalibrationService, CalibrationStateError
 
-router = APIRouter()
+logger = logging.getLogger(__name__)
+
+_BUFFER_COLUMNS = {"3_point": "buffer_values_3pt", "5_point": "buffer_values_5pt"}
 
 
 class CalibrationPoint(BaseModel):
@@ -22,12 +49,15 @@ class CalibrationPoint(BaseModel):
 
 
 class PrintCalibrationRequest(BaseModel):
-    device_id: str
-    mode: str
-    timestamp: str
-    temperature: float
-    slope_average: float
-    points: List[CalibrationPoint]
+    # Identify the calibration to print. The numbers on the printout always come from
+    # the database; the remaining fields are only used to find the record.
+    calibration_id: Optional[str] = Field(None, description="'CAL-...' id or the numeric row id")
+    device_id: Optional[str] = None
+    timestamp: Optional[str] = None
+    mode: Optional[str] = None
+    temperature: Optional[float] = None
+    slope_average: Optional[float] = None
+    points: Optional[List[CalibrationPoint]] = None
 
 
 class StartCalibrationRequest(BaseModel):
@@ -36,480 +66,396 @@ class StartCalibrationRequest(BaseModel):
 
 class UpdateBuffersRequest(BaseModel):
     mode: str = Field(..., description="'3_point' or '5_point'")
-    buffers: List[float] = Field(..., description="List of buffer pH values")
+    buffers: List[float] = Field(..., description="Buffer pH values in ascending order")
+
+
+class AcceptanceProfileRequest(BaseModel):
+    reason: str = Field(max_length=500)
+    settings: dict
 
 
 class CaptureBufferRequest(BaseModel):
-    buffer_index: int = Field(..., description="Buffer step index")
-    buffer_ph: float = Field(..., description="Expected pH value of buffer")
+    buffer_index: int = Field(..., ge=0, description="Buffer step index (0-based)")
+    # Ignored: the buffer for a step is the one stored for the sensor when calibration started.
+    buffer_ph: Optional[float] = None
 
 
 def get_router(service: CalibrationService, get_current_user_dependency=None):
     router = APIRouter(prefix="/api/calibration", tags=["calibration"])
+    can_calibrate = require_permission("perform_calibration")
+    can_print = require_permission("print_reports")
+    can_configure = require_permission("configure_device")
 
-    @router.post("/buffers")
+    def _check_mode(mode: str) -> None:
+        if mode not in BUFFER_COUNTS:
+            raise HTTPException(status_code=400, detail="Mode must be '3_point' or '5_point'")
+
+    async def _sensor_or_404(db: aiosqlite.Connection, sensor_id: str) -> dict:
+        cursor = await db.execute("SELECT * FROM sensors WHERE sensor_id = ?", (sensor_id,))
+        row = await cursor.fetchone()
+        if not row or sensor_id not in settings.SENSOR_IDS:
+            raise HTTPException(status_code=404, detail=f"Sensor {sensor_id} not found")
+        return dict(row)
+
+    def _sensor_buffers(sensor: dict, mode: str) -> List[float]:
+        """The sensor's own buffers for a mode; defaults if none are stored or they are invalid."""
+        raw = sensor.get(_BUFFER_COLUMNS[mode])
+        if raw:
+            try:
+                return validate_buffers(mode, json.loads(raw))
+            except (CalibrationError, TypeError, ValueError):
+                logger.warning("Stored %s buffers of %s are invalid; using defaults",
+                               mode, sensor["sensor_id"])
+        return list(DEFAULT_BUFFERS[mode])
+
+    async def _audit(db, user, action: str, entity_id: str, new_value: str,
+                     old_value: Optional[str] = None) -> None:
+        await AuditService.log_action(
+            db=db, user_id=user["id"], action=action, entity_type="calibration",
+            entity_id=entity_id, old_value=old_value, new_value=new_value, status="success")
+
+    @router.post("/buffers", dependencies=[Depends(require_change_reason)])
     async def update_calibration_buffers(
             req: UpdateBuffersRequest,
             sensor_id: str = Query(..., description="Sensor ID to update buffers for"),
             db: aiosqlite.Connection = Depends(get_db),
-            current_user: Optional[dict] = Depends(get_current_user_dependency) if get_current_user_dependency else None
+            current_user: dict = Depends(can_calibrate),
     ):
+        """Store the buffer set a sensor is calibrated against (0 < pH < 14, ascending)."""
+        _check_mode(req.mode)
+        sensor = await _sensor_or_404(db, sensor_id)
+        if service.active_sensor_id() == sensor_id:
+            raise HTTPException(status_code=409,
+                                detail="Buffers cannot be changed while this sensor is being calibrated")
         try:
-            print(f"\n💾 Updating buffer values for sensor {sensor_id}:")
-            print(f"  Mode: {req.mode}")
-            print(f"  Values: {req.buffers}")
+            buffers = validate_buffers(req.mode, req.buffers)
+        except CalibrationError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
-            if req.mode == "3_point":
-                if len(req.buffers) != 3:
-                    raise HTTPException(status_code=400, detail="3_point requires 3 buffers")
-                buffer_column = "buffer_values_3pt"
-            elif req.mode == "5_point":
-                if len(req.buffers) != 5:
-                    raise HTTPException(status_code=400, detail="5_point requires 5 buffers")
-                buffer_column = "buffer_values_5pt"
-            else:
-                raise HTTPException(status_code=400, detail="Invalid mode")
-
-            # Save buffer values to database (per-sensor)
-            import json as json_lib
-            buffer_json = json_lib.dumps(req.buffers)
-            await db.execute(f"""
-                UPDATE sensors 
-                SET {buffer_column} = ?
-                WHERE sensor_id = ?
-            """, (buffer_json, sensor_id))
-            await db.commit()
-
-            # Also update global store for backward compatibility (but this is now per-sensor in DB)
-            updates = {buffer_column: req.buffers}
-            await service.store.set_many(updates)
-
-            print(f"✅ Verified saved values: {req.buffers}")
-
-            return {
-                "message": "Buffers saved",
-                "saved_values": req.buffers,
-                "mode": req.mode,
-                "sensor_id": sensor_id
-            }
-        except Exception as e:
-            print(f"❌ Error saving buffers: {e}")
-            raise HTTPException(status_code=500, detail=str(e))
+        old = _sensor_buffers(sensor, req.mode)
+        # The column name comes from the fixed mapping above, never from the request.
+        await db.execute(f"UPDATE sensors SET {_BUFFER_COLUMNS[req.mode]} = ? WHERE sensor_id = ?",
+                         (json.dumps(buffers), sensor_id))
+        # The change and its audit record are committed together.
+        await AuditService.log_action(
+            db=db, user_id=current_user["id"], action="calibration_buffers_update",
+            entity_type="calibration", entity_id=sensor_id, sensor_id=sensor_id,
+            old_value=f"{req.mode}: {old}", new_value=f"{req.mode}: {buffers}",
+            changes={f"buffers_{req.mode}": (old, buffers)}, unit="pH", status="success")
+        return {"message": "Buffers saved", "saved_values": buffers, "mode": req.mode,
+                "sensor_id": sensor_id}
 
     @router.post("/start")
     async def start_calibration(
             req: StartCalibrationRequest,
             sensor_id: str = Query(..., description="Sensor ID to calibrate (e.g., PH-001)"),
             db: aiosqlite.Connection = Depends(get_db),
-            current_user: Optional[dict] = Depends(get_current_user_dependency) if get_current_user_dependency else None
+            current_user: dict = Depends(can_calibrate),
     ):
+        """Begin calibrating a sensor with its own stored buffers. 409 if another sensor
+        is already being calibrated."""
+        _check_mode(req.mode)
+        sensor = await _sensor_or_404(db, sensor_id)
+        buffers = _sensor_buffers(sensor, req.mode)
+        gate = (await compliance.sensor_statuses(db, [sensor_id], user_id=current_user["id"]))[sensor_id]
+        if not gate["calibration_allowed"]:
+            await AuditService.log_action(
+                db=db, user_id=current_user["id"], action="calibration_blocked",
+                entity_type="calibration", entity_id=sensor_id, sensor_id=sensor_id,
+                status="failed", error_message=gate["probe_block_reason"], best_effort=True)
+            raise HTTPException(status_code=409, detail=gate["probe_block_reason"])
         try:
-            if req.mode not in ["3_point", "5_point"]:
-                raise HTTPException(status_code=400, detail="Invalid mode")
-
-            # Check if sensor exists
-            cursor = await db.execute(
-                "SELECT sensor_id FROM sensors WHERE sensor_id = ?",
-                (sensor_id,)
-            )
-            if not await cursor.fetchone():
-                raise HTTPException(status_code=404, detail=f"Sensor {sensor_id} not found")
-
-            # Force fresh read
-            store_data = service.store.get_all()
-
-            if req.mode == "3_point":
-                buffers = store_data.get("buffer_values_3pt", [4.01, 7.00, 10.01])
-                cal_mode_int = 3
-            else:
-                buffers = store_data.get("buffer_values_5pt", [4.01, 6.86, 7.00, 9.18, 10.01])
-                cal_mode_int = 5
-
-            print(f"\n🚀 Starting calibration:")
-            print(f"  Sensor: {sensor_id}")
-            print(f"  Mode: {req.mode}")
-            print(f"  Buffers: {buffers}")
-
-            # Set global calibration state
-            await service.store.set_many({
-                "bufferValue": buffers,
-                "cal_mode": cal_mode_int,
-                "calibration_active": True,
-                "current_buffer_index": 0,
-                "phCalValue": [0.0] * cal_mode_int,
-                "phCalCoeff": [0.0] * (cal_mode_int * 2 - 2),
-                "buf_slope": [0.0] * (cal_mode_int - 1),
-                "slope_total": 0.0,
-            })
-
-            # Set which sensor is being calibrated
-            await service.store.set_active_calibration_sensor(sensor_id)
-
-            if current_user:
-                await AuditService.log_action(
-                    db=db,
-                    user_id=current_user["id"],
-                    action="calibration_start",
-                    entity_type="calibration",
-                    entity_id=sensor_id,
-                    new_value=f"Started {req.mode} for sensor {sensor_id} with buffers {buffers}",
-                    status="success"
-                )
-
-            return {
-                "success": True,
-                "mode": req.mode,
-                "buffers": buffers,
-                "sensor_id": sensor_id
-            }
-        except Exception as e:
-            print(f"❌ Error starting calibration: {e}")
-            raise HTTPException(status_code=400, detail=f"Failed to start: {str(e)}")
+            result = await service.start(sensor_id, req.mode, buffers, current_user["id"])
+        except CalibrationStateError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        await _audit(db, current_user, "calibration_start", sensor_id,
+                     new_value=f"Started {req.mode} for sensor {sensor_id} with buffers {buffers}")
+        return result
 
     @router.post("/capture")
     async def capture_buffer(
             req: CaptureBufferRequest,
             sensor_id: str = Query(..., description="Sensor ID being calibrated"),
             db: aiosqlite.Connection = Depends(get_db),
-            current_user: Optional[dict] = Depends(get_current_user_dependency) if get_current_user_dependency else None
+            current_user: dict = Depends(can_calibrate),
     ):
+        """Capture the current voltage for one buffer step. 409 if the reading is not stable."""
         try:
-            # Verify this sensor is the active calibration sensor
-            active_sensor_id = await service.store.get_active_calibration_sensor()
-            if active_sensor_id != sensor_id:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Sensor {sensor_id} is not being calibrated. Active: {active_sensor_id}"
-                )
-
-            result = await service.capture(buffer_index=req.buffer_index, buffer_ph=req.buffer_ph)
-
-            if "error" in result:
-                raise HTTPException(status_code=400, detail=result["error"])
-
-            if current_user:
-                await AuditService.log_action(
-                    db=db,
-                    user_id=current_user["id"],
-                    action="calibration_capture",
-                    entity_type="calibration",
-                    entity_id=sensor_id,
-                    new_value=f"Captured buffer {req.buffer_index} at pH {req.buffer_ph}",
-                    status="success"
-                )
-
-            return result
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=str(e))
+            result = await service.capture(sensor_id, req.buffer_index)
+        except CalibrationStateError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        await _audit(db, current_user, "calibration_capture", sensor_id,
+                     new_value=f"Captured buffer {req.buffer_index + 1} (pH {result['buffer_ph']}): "
+                               f"{result['captured_voltage']:.2f} mV")
+        return result
 
     @router.post("/finalize")
     async def finalize_calibration(
             sensor_id: str = Query(..., description="Sensor ID being calibrated"),
             db: aiosqlite.Connection = Depends(get_db),
-            current_user: Optional[dict] = Depends(get_current_user_dependency) if get_current_user_dependency else None
+            current_user: dict = Depends(can_calibrate),
     ):
+        """Compute and store the calibration. On any error (400/409) nothing is stored and
+        the calibration stays in progress so points can be recaptured or it can be cancelled."""
+        sensor = await _sensor_or_404(db, sensor_id)
         try:
-            # Verify this sensor is the active calibration sensor
-            active_sensor_id = await service.store.get_active_calibration_sensor()
-            if active_sensor_id != sensor_id:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Sensor {sensor_id} is not being calibrated. Active: {active_sensor_id}"
-                )
-
-            result = await service.finalize()
-
-            # Get calibration coefficients from result
-            phCalCoeff = result.get("phCalCoeff", [])
-            slope_total = result.get("slope_total", 0.0)
-
-            # Get device_id from sensor's database record (per-sensor device_id)
-            cursor = await db.execute("""
-                SELECT device_id FROM sensors WHERE sensor_id = ?
-            """, (sensor_id,))
-            sensor_row = await cursor.fetchone()
-            device_id = sensor_row[0] if sensor_row else "EPT2006"  # Fallback to default
-            
-            # Get cal_mode and calibration data from store
-            state = service.store.get_all()
-            cal_mode = state.get("cal_mode", 5)
-            mode_str = "3_point" if cal_mode == 3 else "5_point"
-            
-            # Get buffer values from database (per-sensor) - these were set during calibration start
-            import json as json_lib
-            cursor = await db.execute("""
-                SELECT buffer_values_3pt, buffer_values_5pt 
-                FROM sensors 
-                WHERE sensor_id = ?
-            """, (sensor_id,))
-            sensor_row = await cursor.fetchone()
-            
-            if mode_str == "3_point":
-                if sensor_row and sensor_row[0]:
-                    buffer_phs = json_lib.loads(sensor_row[0])
-                else:
-                    buffer_phs = [4.01, 7.00, 10.01]  # Default
-            else:
-                if sensor_row and sensor_row[1]:
-                    buffer_phs = json_lib.loads(sensor_row[1])
-                else:
-                    buffer_phs = [4.01, 6.86, 7.00, 9.18, 10.01]  # Default
-            
-            # Get captured voltages (these were set during capture steps)
-            voltages: List[float] = state.get("phCalValue", [])
-
-            import time
-            from datetime import datetime
-            calibration_id = f"CAL-{int(time.time())}"
-            current_timestamp = datetime.now().isoformat()
-
-            cursor = await db.execute("""
-                INSERT INTO calibrations (
-                    calibration_id, device_id, mode, temperature, 
-                    slope_average, slope_total, status, performed_by, 
-                    sensor_id, phCalCoeff
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                calibration_id,
-                device_id,
-                mode_str,
-                result.get("temperature", 25.0),
-                result.get("slope_avg", 0.0),
-                slope_total,
-                "completed",
-                current_user["id"] if current_user else None,
-                sensor_id,
-                json_lib.dumps(phCalCoeff)
-            ))
-
-            cal_db_id = cursor.lastrowid
-            await db.commit()
-            
-            # Save calibration points
-            for step in range(cal_mode):
-                if step < len(buffer_phs) and step < len(voltages):
-                    buffer_ph = buffer_phs[step]
-                    captured_voltage = voltages[step]
-                    buffer_name = f"pH {buffer_ph:.2f}"
-                    
-                    # Use current timestamp for each point (or we could track individual timestamps)
-                    await db.execute("""
-                        INSERT INTO calibration_points (
-                            calibration_id, step, buffer_ph, buffer_name,
-                            captured_voltage, datetime
-                        ) VALUES (?, ?, ?, ?, ?, ?)
-                    """, (
-                        cal_db_id,
-                        step,
-                        buffer_ph,
-                        buffer_name,
-                        captured_voltage,
-                        current_timestamp
-                    ))
-            
-            await db.commit()
-
-            # Update sensor's last calibration
-            await db.execute("""
-                UPDATE sensors 
-                SET last_calibration_id = ?
-                WHERE sensor_id = ?
-            """, (cal_db_id, sensor_id))
-            await db.commit()
-
-            # Store calibration for this specific sensor
-            await service.store.set_sensor_calibration(sensor_id, phCalCoeff, is_active=False)
-
-            # Clear active calibration sensor
-            await service.store.set_active_calibration_sensor(None)
-
-            if current_user:
-                await AuditService.log_action(
-                    db=db,
-                    user_id=current_user["id"],
-                    action="calibration_finalize",
-                    entity_type="calibration",
-                    entity_id=f"{sensor_id}:{calibration_id}",
-                    new_value=f"Finalized calibration for {sensor_id}, Slope: {result.get('slope_avg', 0)}%",
-                    status="success"
-                )
-
-            return {
-                **result,
-                "sensor_id": sensor_id,
-                "calibration_id": calibration_id
-            }
-        except Exception as e:
+            computed = await service.compute(sensor_id)
+        except CalibrationStateError as e:
+            raise HTTPException(status_code=e.status_code, detail=str(e))
+        except CalibrationError as e:
             raise HTTPException(status_code=400, detail=str(e))
 
+        result = computed["result"]
+        profile = await compliance.load_profile(db)
+        probe = await probes.in_service_probe(db, sensor_id)
+        verdict = compliance.evaluate(
+            profile, slope_pct=result.slope_pct, slope_mv_per_ph=result.slope_mv_per_ph,
+            ph7_voltage_mv=result.ph7_voltage_mv, offset_mv=result.offset_mv,
+            points=computed["points"])
+        points = [{**point, **deviation}
+                  for point, deviation in zip(computed["points"], verdict.point_deviations)]
+        now = datetime.now(timezone.utc)
+        interval = int(probe.get("calibration_interval_days") or 0) if probe else 0
+        next_due_at = compliance.next_due(datetime.now(), profile, interval) if verdict.passed else None
+        calibration_id = new_calibration_id()
+        try:
+            row_id = await CalibrationHistoryStore.insert_calibration(
+                db, calibration_id=calibration_id,
+                device_id=sensor.get("device_id") or sensor_id, mode=computed["mode"],
+                temperature=computed["temperature"], slope_average=result.slope_pct,
+                slope_total=result.slope_pct,
+                status=STATUS_COMPLETED if verdict.passed else STATUS_FAILED,
+                user_id=current_user["id"], sensor_id=sensor_id,
+                coefficients_json=result.calibration.to_json(), points=points,
+                extra={
+                    "result": verdict.result,
+                    "failure_reasons": json.dumps(verdict.failure_reasons),
+                    "slope_mv_per_ph": result.slope_mv_per_ph, "offset_mv": result.offset_mv,
+                    "ph7_voltage_mv": result.ph7_voltage_mv,
+                    "max_deviation_ph": verdict.max_deviation_ph,
+                    "acceptance_profile": verdict.profile_json(), "next_due_at": next_due_at,
+                    "timestamp_utc": format_utc(now),
+                    "operator_username": current_user.get("username"),
+                    "operator_name": current_user.get("full_name"),
+                    "probe_id": probe["probe_id"] if probe else None,
+                })
+            if verdict.passed:
+                await db.execute("UPDATE sensors SET last_calibration_id = ? WHERE sensor_id = ?",
+                                 (row_id, sensor_id))
+            # The record and its audit entry are committed together.
+            await AuditService.log_action(
+                db=db, user_id=current_user["id"],
+                action="calibration_finalize" if verdict.passed else "calibration_failed",
+                entity_type="calibration", entity_id=calibration_id, sensor_id=sensor_id,
+                new_value=(f"probe_id={probe['probe_id'] if probe else ''}; "
+                           f"mode={computed['mode']}; slope_pct={result.slope_pct:.2f}; "
+                           f"offset_mv={'' if result.offset_mv is None else f'{result.offset_mv:.2f}'}; "
+                           f"max_deviation_ph={verdict.max_deviation_ph}; result={verdict.result}; "
+                           f"next_due_at={next_due_at or ''}"),
+                error_message=" ".join(verdict.failure_reasons) or None,
+                status="success" if verdict.passed else "failed")
+        except Exception as e:
+            await db.rollback()
+            logger.error("Could not store calibration for %s: %s", sensor_id, e, exc_info=True)
+            raise HTTPException(status_code=500,
+                                detail="The calibration could not be saved. Nothing was changed; try again.")
+
+        # The database has it: now close the in-progress state and tell the sensor loop.
+        # A failed calibration is recorded but never applied.
+        if verdict.passed:
+            await service.commit(sensor_id, result)
+        else:
+            await service.cancel()
+        background.invalidate_caches()
+
+        coefficients = result.calibration.to_flat()
+        return {
+            "success": True,
+            "accepted": verdict.passed,
+            "result": verdict.result,
+            "failure_reasons": verdict.failure_reasons,
+            "max_deviation_ph": verdict.max_deviation_ph,
+            "offset_evaluated": verdict.offset_evaluated,
+            "acceptance": profile.as_dict(),
+            "next_due_at": next_due_at,
+            "sensor_id": sensor_id,
+            "calibration_id": calibration_id,
+            "id": row_id,
+            "mode": computed["mode"],
+            "phCalCoeff": coefficients,
+            "coefficients": coefficients,
+            "slopes": result.segment_slopes_ph_per_mv,
+            "slope_avg": result.slope_pct,
+            "slope_average": result.slope_pct,
+            "slope_total": result.slope_pct,
+            "slope_mv_per_ph": result.slope_mv_per_ph,
+            "slope_status": result.status,
+            "slope_bands": SLOPE_BANDS,
+            "ph7_voltage_mv": result.ph7_voltage_mv,
+            "offset_mv": result.offset_mv,
+            "temperature": computed["temperature"],
+            "points": points,
+            "message": (f"Calibration completed for {sensor_id}. Slope: {result.slope_pct:.1f}% "
+                        f"({result.status})") if verdict.passed else (
+                f"Calibration FAILED acceptance and was not applied to {sensor_id}. "
+                + " ".join(verdict.failure_reasons)),
+        }
+
+    async def _cancel(sensor_id: Optional[str], db, current_user: dict) -> dict:
+        active = service.active_sensor_id()
+        if active is None:
+            return {"success": True, "message": "No calibration was in progress", "sensor_id": None}
+        if sensor_id and sensor_id != active:
+            raise HTTPException(status_code=409,
+                                detail=f"Sensor {sensor_id} is not being calibrated (active: {active})")
+        started_by = service.started_by()
+        if started_by not in (None, current_user["id"]) and not await user_has_permission(
+                db, current_user, "configure_device"):
+            raise HTTPException(status_code=403,
+                                detail="This calibration was started by another user")
+        await service.cancel()
+        await _audit(db, current_user, "calibration_cancel", active,
+                     new_value=f"Cancelled calibration of {active}")
+        return {"success": True, "message": "Calibration cancelled", "sensor_id": active}
+
+    @router.post("/cancel")
+    async def cancel_calibration(
+            sensor_id: Optional[str] = Query(None, description="Sensor being calibrated"),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(can_calibrate),
+    ):
+        """Abandon the calibration in progress. Only the user who started it (or someone
+        with `configure_device`) may cancel it."""
+        return await _cancel(sensor_id, db, current_user)
+
     @router.post("/reset")
-    async def reset_calibration():
-        await service.store.set_many({
-            "calibration_active": False,
-            "current_buffer_index": 0
-        })
-
-        # Clear active calibration sensor
-        await service.store.set_active_calibration_sensor(None)
-
-        return {"success": True}
+    async def reset_calibration(
+            sensor_id: Optional[str] = Query(None, description="Sensor being calibrated"),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(can_calibrate),
+    ):
+        """Same as /cancel (kept for existing clients)."""
+        return await _cancel(sensor_id, db, current_user)
 
     @router.get("/status")
     async def get_calibration_status(
             sensor_id: Optional[str] = Query(None, description="Sensor ID to get buffer values for"),
-            db: aiosqlite.Connection = Depends(get_db)
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user),
     ):
-        """Always returns fresh data from disk, optionally filtered by sensor_id"""
-        print(f"\n📊 GET /status - sensor_id: {sensor_id}")
-
-        # Force fresh read from disk
+        """Calibration-in-progress state plus the buffer sets of the given sensor."""
         state = service.store.get_all()
-
-        # Get buffer values - per-sensor if sensor_id provided, otherwise global
-        import json as json_lib
         if sensor_id:
-            # Get per-sensor buffer values from database
-            cursor = await db.execute("""
-                SELECT buffer_values_3pt, buffer_values_5pt 
-                FROM sensors 
-                WHERE sensor_id = ?
-            """, (sensor_id,))
-            sensor_row = await cursor.fetchone()
-            
-            if sensor_row:
-                buf_3 = json_lib.loads(sensor_row[0]) if sensor_row[0] else None
-                buf_5 = json_lib.loads(sensor_row[1]) if sensor_row[1] else None
-            else:
-                buf_3 = None
-                buf_5 = None
+            sensor = await _sensor_or_404(db, sensor_id)
+            buf_3, buf_5 = _sensor_buffers(sensor, "3_point"), _sensor_buffers(sensor, "5_point")
         else:
-            # Fallback to global store
-            buf_3 = state.get("buffer_values_3pt")
-            buf_5 = state.get("buffer_values_5pt")
-
-        # Fallback to defaults if not found
-        if not buf_3:
-            buf_3 = state.get("bufferValue3", [4.01, 7.00, 10.01])
-
-        if not buf_5:
-            buf_5 = state.get("bufferValue", [4.01, 6.86, 7.00, 9.18, 10.01])
-
-        # Get active sensor being calibrated
-        active_sensor_id = await service.store.get_active_calibration_sensor()
-
-        print(f"  Returning 3pt: {buf_3}")
-        print(f"  Returning 5pt: {buf_5}")
-        print(f"  Active sensor: {active_sensor_id}")
-
+            buf_3, buf_5 = list(DEFAULT_BUFFERS["3_point"]), list(DEFAULT_BUFFERS["5_point"])
+        active = service.active_sensor_id()
+        voltages = state.get("phCalValue") or []
         return {
-            "calibration_active": state.get("calibration_active", False),
+            "calibration_active": active is not None,
+            "active_sensor_id": active,
+            "started_by": service.started_by() if active else None,
             "cal_mode": state.get("cal_mode", 5),
-            "current_buffer_index": state.get("current_buffer_index", 0),
+            "current_buffer_index": state.get("current_buffer_index", 0) if active else 0,
+            "active_buffers": state.get("bufferValue", []) if active else [],
+            "captured_voltages": voltages if active else [],
             "buffer_values_3pt": buf_3,
             "buffer_values_5pt": buf_5,
-            "active_sensor_id": active_sensor_id
+            "slope_bands": SLOPE_BANDS,
         }
 
-    @router.post("/print")
-    async def print_calibration(request: PrintCalibrationRequest):
-        """Print calibration history to thermal printer"""
+    @router.get("/acceptance")
+    async def get_acceptance_profile(
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user),
+    ):
+        """The limits a calibration must meet and how often sensors are recalibrated."""
+        return {
+            "settings": (await compliance.load_profile(db)).as_dict(),
+            "limits": {key: {"default": default, "min": low, "max": high}
+                       for key, (default, low, high) in compliance.ACCEPTANCE_LIMITS.items()},
+        }
 
-        import logging
-        logger = logging.getLogger(__name__)
-
-        logger.info(f"🖨️ Calibration print request received")
-        logger.info(f"   Device: {request.device_id}")
-        logger.info(f"   Mode: {request.mode}")
-        logger.info(f"   Points: {len(request.points)}")
-
-        # Use singleton to avoid "device busy" error
-        printer = get_printer()
-
-        if not printer.is_available():
-            logger.error("❌ Printer not available")
-            return {
-                "printed": False,
-                "message": "Printer not available"
-            }
-
-        logger.info(f"✅ Printer available on {printer.port} ({'USB' if printer.is_usb else 'UART'})")
-
+    @router.put("/acceptance")
+    async def update_acceptance_profile(
+            payload: AcceptanceProfileRequest,
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(can_configure),
+    ):
+        """Change the acceptance limits. Needs a reason; applies to future calibrations only."""
         try:
-            # Initialize printer
-            logger.info("📝 Initializing printer...")
-            printer._write(b'\x1B\x40')  # ESC @ - Reset
-            time.sleep(0.3)
+            reason = validate_reason(payload.reason)
+            changed = await compliance.update_profile(db, payload.settings, current_user["id"])
+        except (ReasonError, compliance.AcceptanceError) as exc:
+            await db.rollback()
+            raise HTTPException(status_code=400, detail=str(exc))
+        if changed:
+            await AuditService.log_action(
+                db=db, user_id=current_user["id"], action="calibration_acceptance_updated",
+                entity_type="settings", entity_id="calibration_acceptance",
+                old_value="; ".join(f"{k}={old}" for k, (old, _) in changed.items()),
+                new_value="; ".join(f"{k}={new}" for k, (_, new) in changed.items()),
+                changes=changed, reason=reason, require_reason=True, status="success")
+            background.invalidate_caches()
+        return {"message": "Calibration acceptance updated" if changed else "No changes made",
+                "settings": (await compliance.load_profile(db)).as_dict()}
 
-            # Header with bold and centered
-            logger.info("📝 Writing header...")
-            result = printer.print_bold("CALIBRATION REPORT\n")
-            logger.info(f"   Bold header result: {result}")
+    @router.get("/due-status")
+    async def get_due_status(
+            sensor_id: Optional[str] = Query(None, description="One sensor; all sensors if omitted"),
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(get_current_user),
+    ):
+        """Whether each sensor is calibrated, due soon, overdue or failed, and whether it
+        may be used to record measurements."""
+        if sensor_id is not None:
+            await _sensor_or_404(db, sensor_id)
+        sensor_ids = [sensor_id] if sensor_id else list(settings.SENSOR_IDS)
+        statuses = await compliance.sensor_statuses(db, sensor_ids)
+        return {"sensors": [{"sensor_id": sid, **statuses[sid]} for sid in sensor_ids]}
 
-            result = printer.print_separator_line('=', 32)
-            logger.info(f"   Separator result: {result}")
-
-            # Header info
-            logger.info("📝 Writing calibration info...")
-            printer._write(f"Device: {request.device_id}\n")
-            printer._write(f"Mode: {request.mode.replace('_', '-').upper()}\n")
-            printer._write(f"Date: {request.timestamp[:16]}\n")
-            printer._write(f"Temperature: {request.temperature:.1f}".encode('ascii'))
-            # Send the raw byte \xF8 for the degree symbol
-            printer._write(b'\xF8')
-            # Send the 'C' and newline
-            printer._write(b'C\n')
-
-            printer._write(f"Slope: {request.slope_average:.1f}%\n")
-
-            # Slope status
-            if 90 <= request.slope_average <= 110:
-                status = "Excellent"
-            elif request.slope_average < 90:
-                status = "Below Standard"
+    @router.post("/print")
+    async def print_calibration(
+            request: PrintCalibrationRequest,
+            db: aiosqlite.Connection = Depends(get_db),
+            current_user: dict = Depends(can_print),
+    ):
+        """Print a stored calibration. The printout uses the database record, not the
+        numbers in the request. `printed` is true only if the report really printed."""
+        calibration = None
+        if request.calibration_id:
+            if request.calibration_id.isdigit():
+                calibration = await CalibrationHistoryStore.get_calibration(
+                    db, row_id=int(request.calibration_id))
             else:
-                status = "Above Standard"
-            printer._write(f"Status: {status}\n")
+                calibration = await CalibrationHistoryStore.get_calibration(
+                    db, calibration_id=request.calibration_id)
+        elif request.device_id and request.timestamp:
+            calibration = await CalibrationHistoryStore.find_calibration(
+                db, request.device_id, request.timestamp)
+        if calibration is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Calibration record not found. Send its calibration_id "
+                       "(or the device_id and timestamp exactly as listed in the history).")
 
-            printer.print_separator_line('-', 32)
-
-            # Calibration points
-            logger.info("📝 Writing calibration points...")
-            printer.print_bold("CALIBRATION POINTS:\n")
-
-            for i, point in enumerate(request.points):
-                logger.info(f"   Writing point {i + 1}/{len(request.points)}")
-                printer._write(f"\nStep {point.step + 1}: {point.buffer_name}\n")
-                printer._write(f"  Voltage: {point.captured_voltage:.2f} mV\n")
-                printer._write(f"  Time: {point.datetime[11:19]}\n")
-
-            printer.print_separator_line('=', 32)
-            printer.print_centered("Thank you!")
-            printer._feed_lines(3)
-
-            # Flush to ensure data is sent
-            logger.info("📝 Flushing printer buffer...")
-            if printer.is_usb and printer.file_handle:
-                printer.file_handle.flush()
-                logger.info("   USB buffer flushed")
-            elif printer.printer:
-                printer.printer.flush()
-                logger.info("   UART buffer flushed")
-
-            logger.info("✅ Calibration print completed successfully")
-
-            return {
-                "printed": True,
-                "message": f"Calibration printed successfully on {printer.port}",
-                "port": printer.port,
-                "connection_type": "USB" if printer.is_usb else "UART"
-            }
-
-        except Exception as e:
-            logger.error(f"❌ Print error: {e}", exc_info=True)
-            return {
-                "printed": False,
-                "message": f"Print error: {str(e)}"
-            }
+        printer = get_printer()
+        printed = await run_print(
+            printer.print_calibration_report,
+            device_id=calibration.get("device_id") or "",
+            sensor_id=calibration.get("sensor_id"),
+            mode=calibration.get("mode") or "",
+            timestamp=calibration.get("timestamp") or "",
+            temperature=calibration.get("temperature"),
+            slope_average=calibration.get("slope_average"),
+            status=slope_status(calibration.get("slope_average")),
+            points=calibration.get("points", []))
+        await _audit(db, current_user, "calibration_print", str(calibration.get("calibration_id")),
+                     new_value=f"Printed: {printed}")
+        if not printed:
+            return {"printed": False, "message": "Printer not available or the print failed"}
+        return {"printed": True, "message": f"Calibration printed on {printer.port}",
+                "port": printer.port, "connection_type": "USB" if printer.is_usb else "UART"}
 
     return router

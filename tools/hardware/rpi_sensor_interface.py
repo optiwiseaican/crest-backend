@@ -342,7 +342,6 @@ def print_sensor_reading(reading_num, instant_temp, averaged_temp, filtered_temp
 # ============================================================================
 # MAIN LOOP
 # ============================================================================
-print_sensor_reading(1, 2, 3, 4,5, 6, 7, 9, 8, 1)
             
 print("\n" + "=" * 80)
 print("MULTI-SENSOR MONITORING SYSTEM - STARTUP")
