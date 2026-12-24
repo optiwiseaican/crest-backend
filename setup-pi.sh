@@ -35,7 +35,8 @@ free_mb="$(df -Pm "$HOME" | awk 'NR==2 {print $4}')"
 if [ ! -x "$APP" ] && [ "$free_mb" -lt 6000 ]; then
   fail "Only ${free_mb} MB free. About 6000 MB is needed for the first build."
 fi
-sudo -v
+# Not "sudo -v": it asks for a password even where sudo needs none.
+sudo true
 
 step "Installing system packages"
 sudo apt-get update

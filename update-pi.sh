@@ -61,7 +61,8 @@ git clone -q --depth 1 -b main "$GITHUB/crest-frontend.git" "$NEW/crest-frontend
 [ -f "$NEW/crest-backend/setup-pi.sh" ] || fail "The download has no setup-pi.sh. Nothing was changed."
 
 echo "Stopping CREST..."
-sudo -v
+# Not "sudo -v": it asks for a password even where sudo needs none.
+sudo true
 for service in crest-backend crest-app; do
   if systemctl is-active --quiet "$service"; then sudo systemctl stop "$service"; fi
 done
